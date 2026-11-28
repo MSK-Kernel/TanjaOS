@@ -27,10 +27,6 @@ all: arch/x86/boot/tanja-base ports/doom/build/doom
 
 BUILD_TS := $(shell date +%s)
 
-# The boot image (GRUB + tanja-base + tanja.cfg) is dd'd at the front of
-# the disk by the installer, and kernel/store.c keeps the persistent region
-# clear of it via STORE_FRONT_RESERVE_SECTORS (8 MiB). Warn here if the
-# kernel image alone grows into that budget.
 BOOT_IMAGE_BUDGET_MIB = 10
 BOOT_IMAGE_BUDGET_BYTES = $(shell echo $$(($(BOOT_IMAGE_BUDGET_MIB) * 1024 * 1024)))
 
@@ -67,6 +63,7 @@ home.tar: Makefile $(shell find home -type f -o -type d 2>/dev/null | grep -v '^
 	@rm -f home/bin/doom.o home/bin/tcc.o
 	@echo "[TAR] Packing home/ (binaries as /bin, headers as /usr/include)"
 	rm -rf .home-stage
+	mkdir -p home/mnt home/var/pkg home/usr/include
 	tar --format=ustar -cf $@ -C home .
 
 home_tar.o: home.tar

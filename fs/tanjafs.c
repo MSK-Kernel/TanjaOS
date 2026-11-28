@@ -4,7 +4,7 @@
 #include "../include/store.h"
 #include "../include/ramfs.h"
 
-/*   mount /dev/ata1 /mnt        (type defaults to tanjafs for a device)
+/*   mount /dev/ata1 /mnt        (type defaults to the vfs for a device)
  *   mount -t iso9660 /dev/sr0 /mnt   (boot image only, ignore any Storefile)
  *
  * A TanjaOS disk has two parts (see kernel/store.c):
@@ -536,14 +536,14 @@ static int tfs_mount_common(void** sbp, struct vfs_bdev* dev, int iso_only) {
         return VFS_ENOENT;
     }
 
-    print("tanjafs: ");
+    print("vfs: ");
     print(dev->name);
     print(": ");
     if (T.has_iso) { print("boot image ("); print(iso_v_name_style(&T.iso)); print(" names)"); }
     if (T.has_iso && T.store) print(" + ");
     if (T.store == 2) {
-        print("saved TanjaOS files");
-        if (T.other_build) print(" (written by a different TanjaOS build)");
+        print("saved files");
+        if (T.other_build) print(" (written by a different build)");
     }
     print("\n");
 
@@ -600,7 +600,7 @@ static void fill_ops(struct vfs_ops* o, const char* name,
 }
 
 const struct vfs_ops* tanjafs_get_ops(void) {
-    fill_ops(&tfs_ops, "tanjafs", tfs_mount);
+    fill_ops(&tfs_ops, "vfs", tfs_mount);
     return &tfs_ops;
 }
 

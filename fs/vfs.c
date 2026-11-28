@@ -85,7 +85,7 @@ extern int fatfs_probe(struct vfs_bdev* dev);
 extern int btrfs_probe(struct vfs_bdev* dev);
 
 /* What is on this device? The name to mount it as ("ext2", "ext3", "ext4",
- * "btrfs", "vfat"), or "tanjafs" (a TanjaOS disk or an ISO9660 image) when
+ * "btrfs", "vfat"), or "vfs" (a TanjaOS disk or an ISO9660 image) when
  * none of the on-disk formats matches. */
 const char* vfs_detect_fstype(struct vfs_bdev* dev) {
     int e;
@@ -96,7 +96,7 @@ const char* vfs_detect_fstype(struct vfs_bdev* dev) {
     if (e == 4) return "ext4";
     if (btrfs_probe(dev)) return "btrfs";
     if (fatfs_probe(dev)) return "vfat";
-    return "tanjafs";
+    return "vfs";
 }
 
 const struct vfs_ops* vfs_find_fstype(const char* name) {

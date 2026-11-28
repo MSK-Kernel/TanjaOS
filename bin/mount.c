@@ -9,7 +9,7 @@
  *
  * With a device and no -t (or -t auto) the filesystem is detected: ext2,
  * ext3, ext4, FAT12/16/32 (vfat), btrfs, ISO9660 or a TanjaOS disk. -t takes
- * ext2 ext3 ext4 vfat fat fat32 btrfs iso9660 tanjafs tmpfs auto. Everything
+ * ext2 ext3 ext4 vfat fat fat32 btrfs iso9660 vfs (TanjaOS VFS) tmpfs auto. Everything
  * on a disk mounts read-only; -r and -o <options> are accepted and ignored.
  * Partitions are separate devices: /dev/ata0p1, /dev/ahci0p2, ...
  */
@@ -105,7 +105,7 @@ void main(char* args) {
     if (!dir) {
         print("Usage: mount [-t type] <device|none> <directory>\n");
         print("       mount\n");
-        print("types: auto (default for a device), ext2, ext3, ext4, vfat, btrfs, iso9660, tanjafs, tmpfs\n");
+        print("types: auto (default for a device), ext2, ext3, ext4, vfat, btrfs, iso9660, vfs, tmpfs\n");
         return;
     }
 
