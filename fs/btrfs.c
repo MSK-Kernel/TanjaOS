@@ -74,7 +74,7 @@ struct bnode { uint64_t tree_root, ino; };
 
 struct inode { uint32_t mode, uid; uint64_t size; };
 
-/* ---- logical -> physical ---- */
+/* logical -> physical */
 
 static int map_logical(struct btrfs* b, uint64_t logical, uint64_t* phys)
 {
@@ -127,7 +127,7 @@ static uint32_t parse_chunk(struct btrfs* b, uint64_t logical, const uint8_t* p,
     return need;
 }
 
-/* ---- tree nodes ---- */
+/* tree nodes */
 
 static const uint8_t* getnode(struct btrfs* b, uint64_t logical)
 {
@@ -270,7 +270,7 @@ static int path_prev(struct btrfs* b, struct path* p)
     }
 }
 
-/* ---- crc32c (the name hash of directory items) ---- */
+/* crc32c (the name hash of directory items) */
 
 static uint32_t crc32c_raw(uint32_t crc, const uint8_t* p, uint32_t n)
 {
@@ -282,7 +282,7 @@ static uint32_t crc32c_raw(uint32_t crc, const uint8_t* p, uint32_t n)
     return crc;
 }
 
-/* ---- inode / directory helpers ---- */
+/* inode / directory helpers */
 
 static int read_inode(struct btrfs* b, const struct bnode* n, struct inode* in)
 {
@@ -411,7 +411,7 @@ static int dir_iter(struct btrfs* b, const struct bnode* dir, dent_cb cb, void* 
     }
 }
 
-/* ---- file data ---- */
+/* file data */
 
 static int64_t read_data(struct btrfs* b, const struct bnode* n, uint64_t fsize, uint64_t off,
                          uint8_t* buf, uint64_t len)
@@ -495,7 +495,7 @@ static int64_t read_data(struct btrfs* b, const struct bnode* n, uint64_t fsize,
     return (int64_t)len;
 }
 
-/* ---- path resolution ---- */
+/* path resolution */
 
 static int resolve(struct btrfs* b, const struct bnode* start, const char* path, int follow_last,
                    struct bnode* out, struct inode* oin, int depth);
@@ -588,7 +588,7 @@ static int lookup(struct btrfs* b, const char* path, struct bnode* n, struct ino
     return resolve(b, &root, path, 1, n, in, 0);
 }
 
-/* ---- VFS operations ---- */
+/* VFS operations */
 
 static int b_file_exists(void* sb, const char* p) {
     struct bnode n; struct inode in;
@@ -688,7 +688,7 @@ static int b_ro_chmod(void* sb, const char* p, int v) { (void)sb; (void)p; (void
 static int b_ro_at(void* sb, const char* p, uint32_t o, const char* d, uint32_t n) { (void)sb; (void)p; (void)o; (void)d; (void)n; return VFS_EACCES; }
 static int b_ro_prealloc(void* sb, const char* p, uint32_t n) { (void)sb; (void)p; (void)n; return VFS_EACCES; }
 
-/* ---- probe / mount ---- */
+/* probe / mount */
 
 int btrfs_probe(struct vfs_bdev* dev)
 {

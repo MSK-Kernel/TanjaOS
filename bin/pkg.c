@@ -186,26 +186,9 @@ static int install_repo_trees(const char* name) {
     return installed;
 }
 
-/* Remove only files recorded by this package. Prune empty directories
-   without ever removing the system roots /lib, /usr, /etc, or /boot. */
-static void prune_payload_dirs(const char* file) {
-    char dir[256];
-    int i, n = strlen(file);
-    if (n >= (int)sizeof(dir)) return;
-    strcpy(dir, file);
-    for (i = n - 1; i >= 0; i--) if (dir[i] == '/') { dir[i] = 0; break; }
-    while (i > 0 && dir[0]) {
-        if (strcmp(dir, "/lib") == 0 || strcmp(dir, "/usr") == 0 ||
-            strcmp(dir, "/etc") == 0 || strcmp(dir, "/boot") == 0 ||
-            strcmp(dir, "/" ) == 0) break;
-        /* fs_delete_directory() already refuses non-empty directories.
-           Use its return value instead of requiring a separate ELF export. */
-        if (!fs_directory_exists(dir)) break;
-        if (fs_delete_directory(dir) != 0) break;
-        n = strlen(dir);
-        for (i = n - 1; i >= 0; i--) if (dir[i] == '/') { dir[i] = 0; break; }
-    }
-}
+/* Package removal is file-granular: never delete directories. This keeps
+   shared system paths such as /usr/include and /lib intact even when the
+   last file currently inside them belongs to the package being removed. */
 
 static int payload_owned_by_other(const char* path, const char* current_manifest) {
     static char listing[16384];
@@ -275,7 +258,6 @@ static int remove_payload_manifest(const char* manifest) {
                boot ISO must bring the original back, not hide it */
             if (fs_revert_file(path) == 0) {
                 removed++;
-                prune_payload_dirs(path);
             } else {
                 printf("pkg: warning: could not remove %s\n", path);
             }

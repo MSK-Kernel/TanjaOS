@@ -142,9 +142,9 @@ void main(char* args) {
         if (made_dir) fs_delete_directory(dir);   /* do not leave the mountpoint behind */
         if (rc == -7 || rc == -3) print("mount: that directory is already a mount point\n");
         else if (rc == -2 && dev && streq(type, "auto"))
-            print("mount: unknown filesystem (supported: ext2/3/4, FAT12/16/32 (vfat), btrfs, ISO9660, TanjaOS disks)\n");
+            print("mount: unknown filesystem\n");
         else if (rc == -2 && dev) { print("mount: that device does not hold a "); print(type); print(" filesystem\n"); }
-        else if (rc == -6) print("mount: cannot mount that (unknown filesystem type, or features this driver lacks - see above)\n");
+        else if (rc == -6) print("mount: cannot mount that\n");
         else if (rc == -1) print("mount: I/O error reading the device\n");
         else print("mount: failed\n");
         return;

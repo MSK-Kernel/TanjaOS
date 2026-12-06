@@ -6,7 +6,7 @@ ASM=nasm
 CFLAGS=-ffreestanding -m32 -c -fno-stack-protector -fno-builtin -fno-pic -fno-pie -I.
 LDFLAGS=-m elf_i386 -T linker/linker.ld -nostdlib
 
-KERNEL_OBJ = kernel/kernel.o kernel/game.o kernel/ata.o kernel/ahci.o kernel/nvme.o kernel/store.o kernel/idt.o kernel/elf.o kernel/atomic.o kernel/libc.o kernel/libc2.o kernel/exec.o kernel/setjmp_asm.o kernel/linux.o kernel/nic.o kernel/net.o kernel/tls.o arch/x86/linux_asm.o
+KERNEL_OBJ = kernel/kernel.o kernel/multiboot2.o kernel/game.o kernel/ata.o kernel/ahci.o kernel/nvme.o kernel/gfx.o kernel/font8x16.o kernel/fontbig.o kernel/mouse.o kernel/store.o kernel/idt.o kernel/elf.o kernel/atomic.o kernel/libc.o kernel/libc2.o kernel/exec.o kernel/setjmp_asm.o kernel/linux.o kernel/nic.o kernel/net.o kernel/tls.o arch/x86/linux_asm.o
 
 # Doom is a separately installable ELF32 package, never a kernel built-in.
 BIN_SRC = $(filter-out bin/doom.c,$(wildcard bin/*.c))
@@ -20,12 +20,39 @@ TCC_SRC = tools/tcc/build-tcc.sh tools/tcc/build-tcc-arm64.sh tools/tcc/tanja-li
 HOME_OBJ = home_tar.o
 
 
-all: arch/x86/boot/tanja-base ports/doom/build/doom
+all: arch/x86/boot/tanja-base
 	@echo
 	@echo "[INFO] TanjaOS image ready at arch/x86/boot/tanja-base"
 	@echo
 
 BUILD_TS := $(shell date +%s)
+
+# Video mode the Multiboot header asks GRUB for. Default: 1024x768x32 linear
+# graphics (see arch/x86/boot/boot.asm). `make GFX=text` builds a kernel that
+# requests no video mode, so GRUB keeps its text console. A built kernel can be
+# switched the same way without rebuilding: tools/gfxmode.py.
+GFX_W = $(word 1,$(subst x, ,$(GFX)))
+GFX_H = $(word 2,$(subst x, ,$(GFX)))
+GFX_D = $(word 3,$(subst x, ,$(GFX)))
+ifeq ($(GFX),)
+BOOT_ASM_FLAGS =
+else ifeq ($(GFX),text)
+BOOT_ASM_FLAGS = -dMB_TEXT
+else ifeq ($(GFX_D),)
+$(error GFX=$(GFX): use GFX=text or GFX=WxHxD, e.g. GFX=1280x800x32)
+else
+BOOT_ASM_FLAGS = -dMB_GFX_W=$(GFX_W) -dMB_GFX_H=$(GFX_H) -dMB_GFX_D=$(GFX_D)
+endif
+# boot.o has to be re-assembled when the flags change, not only when boot.asm
+# does: this stamp only gets a new timestamp when its contents differ, so
+# 'make' then 'make GFX=text' really switches the header.
+BOOT_ASM_STAMP = arch/x86/boot/boot.flags
+
+$(BOOT_ASM_STAMP): FORCE | arch/x86/boot
+	@echo '$(BOOT_ASM_FLAGS)' | cmp -s - $@ || echo '$(BOOT_ASM_FLAGS)' > $@
+
+.PHONY: FORCE
+FORCE:
 
 BOOT_IMAGE_BUDGET_MIB = 10
 BOOT_IMAGE_BUDGET_BYTES = $(shell echo $$(($(BOOT_IMAGE_BUDGET_MIB) * 1024 * 1024)))
@@ -117,9 +144,9 @@ fs/fs.o: fs/fs.c
 	$(CC) $(CFLAGS) -o fs/fs.o fs/fs.c
 
 
-arch/x86/boot/boot.o: arch/x86/boot/boot.asm | arch/x86/boot
+arch/x86/boot/boot.o: arch/x86/boot/boot.asm $(BOOT_ASM_STAMP) | arch/x86/boot
 	@echo "[ASM] boot.asm"
-	$(ASM) -f elf32 arch/x86/boot/boot.asm -o arch/x86/boot/boot.o
+	$(ASM) -f elf32 $(BOOT_ASM_FLAGS) arch/x86/boot/boot.asm -o arch/x86/boot/boot.o
 
 
 kernel/setjmp_asm.o: kernel/setjmp_asm.asm
@@ -129,12 +156,6 @@ kernel/setjmp_asm.o: kernel/setjmp_asm.asm
 arch/x86/linux_asm.o: arch/x86/linux_asm.asm
 	@echo "[ASM] linux_asm.asm"
 	$(ASM) -f elf32 arch/x86/linux_asm.asm -o arch/x86/linux_asm.o
-
-
-# Build Doom as a standalone relocatable ELF package for pkg_doom.
-# It is deliberately not linked into tanja-base or copied into /bin.
-ports/doom/build/doom: $(wildcard ports/doom/*.c ports/doom/Makefile ports/doom/engine/* ports/doom/include/* ports/doom/include/sys/* ports/doom/wad/*)
-	@$(MAKE) --no-print-directory -C ports/doom CC="$(CC)" LD="$(LD)" ARCH_FLAGS="$(filter -m32,$(CFLAGS))"
 
 
 arch/x86/boot/tanja-base: arch/x86/boot/boot.o arch/x86/idt_asm.o $(KERNEL_OBJ) fs/fs.o fs/vfs.o fs/devfs.o fs/ramfs.o fs/iso9660.o fs/overlay.o fs/tanjafs.o fs/blkio.o fs/part.o fs/extfs.o fs/fatfs.o fs/btrfs.o $(HOME_OBJ) tools/bearssl/libbearssl.a | arch/x86/boot
@@ -162,8 +183,7 @@ arch/x86/boot/tanja-base: arch/x86/boot/boot.o arch/x86/idt_asm.o $(KERNEL_OBJ) 
 
 clean:
 	rm -rf kernel/*.o fs/*.o tools/tcc/build
-	rm -rf arch/x86/boot/*.o arch/x86/boot/tanja-base
-	$(MAKE) -C ports/doom clean
+	rm -rf arch/x86/boot/*.o arch/x86/boot/tanja-base arch/x86/boot/boot.flags
 	rm -rf arch/x86/*.o home.tar home_tar.o *.o
 	rm -f home/bin/*.o
 	rm -rf .home-stage include/build_id.h tools/bearssl/build tools/bearssl/libbearssl.a

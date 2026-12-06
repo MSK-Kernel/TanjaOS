@@ -47,7 +47,7 @@ struct fent {
     uint32_t size;
 };
 
-/* ---- FAT ---- */
+/* FAT */
 
 static int fat_byte(struct fat* f, uint32_t off, uint8_t* out)
 {
@@ -94,7 +94,7 @@ static uint64_t clu_off(struct fat* f, uint32_t c)
     return ((uint64_t)f->data_start + (uint64_t)(c - 2) * f->spc) * f->bps;
 }
 
-/* ---- names ---- */
+/* names */
 
 static char lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
 
@@ -125,7 +125,7 @@ static uint8_t sfn_sum(const uint8_t* n11)
     return s;
 }
 
-/* ---- directory walking ---- */
+/* directory walking */
 
 /* callback returns non-zero to stop */
 typedef int (*dir_cb)(void* ctx, const struct fent* e);
@@ -246,7 +246,7 @@ static int dir_iter(struct fat* f, uint32_t dir_cluster, dir_cb cb, void* ctx)
     return rc;
 }
 
-/* ---- lookup ---- */
+/* lookup */
 
 struct node { uint32_t cluster; uint32_t size; uint8_t attr; int is_root; };
 
@@ -293,7 +293,7 @@ static int lookup(struct fat* f, const char* path, struct node* out)
     return 0;
 }
 
-/* ---- file data ---- */
+/* file data */
 
 static int64_t read_data(struct fat* f, const struct node* nd, uint64_t off, uint8_t* buf, uint64_t len)
 {
@@ -351,7 +351,7 @@ static int64_t read_data(struct fat* f, const struct node* nd, uint64_t off, uin
     return (int64_t)done;
 }
 
-/* ---- VFS operations ---- */
+/* VFS operations */
 
 static int f_file_exists(void* sb, const char* p) {
     struct node n;
@@ -447,7 +447,7 @@ static int f_ro_chmod(void* sb, const char* p, int v) { (void)sb; (void)p; (void
 static int f_ro_at(void* sb, const char* p, uint32_t o, const char* d, uint32_t n) { (void)sb; (void)p; (void)o; (void)d; (void)n; return VFS_EACCES; }
 static int f_ro_prealloc(void* sb, const char* p, uint32_t n) { (void)sb; (void)p; (void)n; return VFS_EACCES; }
 
-/* ---- probe / mount ---- */
+/* probe / mount */
 
 static int parse_bpb(const uint8_t* b, struct fat* f)
 {

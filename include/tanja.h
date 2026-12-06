@@ -42,6 +42,7 @@ void main(char* args);
 
 extern void print(const char* s);
 extern int printf(const char* fmt, ...);
+extern int snprintf(char* str, size_t size, const char* fmt, ...);
 extern char* itoa(int value, char* buf, int base);
 extern void print_n(const char* s, uint32_t len);
 extern void print_color(const char* s, uint16_t color);
@@ -64,6 +65,8 @@ extern void sync_cursor(void);
 
 extern int get_key(void);          /* blocks; returns ASCII or a KEY_* code */
 extern int key_available(void);
+#include "gfx.h"        /* framebuffer graphics */
+#include "mouse.h"      /* PS/2 mouse */
 extern void read_line(char* buf, int max_len);
 extern void read_line_secret(char* buf, int max_len); /* echoes '*' per char */
 

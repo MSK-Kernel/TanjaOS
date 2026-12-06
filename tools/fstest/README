@@ -1,0 +1,15 @@
+Host-side test for the read-only filesystem drivers (fs/extfs.c, fs/fatfs.c, fs/btrfs.c).
+
+It mounts a disk image through the driver's own ops table and compares everything
+with the original directory tree: names, sizes, full contents, random range reads.
+
+  gcc -g -fsanitize=address,undefined -I. -DGETOPS=extfs_get_ops \
+      -o /tmp/t_ext tools/fstest/fstest.c fs/extfs.c fs/blkio.c
+  ASAN_OPTIONS=detect_leaks=0 /tmp/t_ext image.img reference-dir
+
+GETOPS is extfs_get_ops, fatfs_get_ops or btrfs_get_ops (sources fs/extfs.c, fs/fatfs.c,
+fs/btrfs.c). Make images from a reference tree with the real tools:
+  mkfs.ext4 -d tree ext4.img 64M          mkfs.ext2/ext3 -b 1024/4096 -d tree ...
+  mkfs.vfat -F 32 img; mcopy -s -i img tree/* ::      (use LC_ALL=C.UTF-8 for Unicode names)
+  mkfs.btrfs -f --rootdir tree img        (>= 109 MB). Subvolumes/compression need a loop mount.
+A directory listing is capped at ~16 KB by the VFS, the harness knows that.

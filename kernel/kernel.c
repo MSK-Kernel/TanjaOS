@@ -6,6 +6,8 @@
 #include "../include/idt.h"
 #include "../include/multiboot.h"
 #include "../include/utf8.h"
+#include "../include/gfx.h"
+#include "../include/mouse.h"
 
 // VGA CONSTANTS
 
@@ -526,8 +528,9 @@ void sync_cursor() {
     if (cursor < 0) cursor = 0;
     if (cursor > max) cursor = max;
 
-    // 1. Solid block cursor, on/off per the blink phase
-    {
+    // 1. Solid block cursor, on/off per the blink phase (not on a framebuffer:
+    //    there the cursor is drawn by gfx.c and no VGA registers are touched)
+    if (!gfx_console_active()) {
         uint32_t fl;
         asm volatile ("pushf; pop %0; cli" : "=r"(fl));
         cursor_shape_write(0, 15, cursor_blink_on);
@@ -545,6 +548,11 @@ void sync_cursor() {
     }
 
     // 3. Update Cursor Position
+    if (gfx_console_active()) {
+        gfx_console_set_cursor(cursor, cursor_blink_on, (uint8_t)((VGA[cursor] >> 8) & 0x0F));
+        gfx_console_flush();
+        return;
+    }
     outb(0x3D4, 0x0F);
     outb(0x3D5, (uint8_t)(cursor & 0xFF));
     outb(0x3D4, 0x0E);
@@ -888,36 +896,15 @@ void print_dec(uint32_t n) {
     print(&buffer[pos]);
 }
 
+extern int snprintf(char* str, size_t size, const char* fmt, ...);
+void klog_emit(const char* text, int stamped, uint16_t color);
+
 void boot_log(const char* msg)
 {
-    /* Kernel log lines are the only white text on screen; net.c's
- * net_log() temporarily switches con_log_color to light grey so
- * "Internet" logging stands out. */
-    uint16_t save = con_color;
-    uint32_t t = get_uptime_ms();
-
-    con_color = con_log_color;
-
-    print("[ ");
-
-    print_dec(t / 1000);
-
-    print(".");
-
-    uint32_t ms = t % 1000;
-
-    if (ms < 100)
-        console_putc('0');
-    if (ms < 10)
-        console_putc('0');
-
-    print_dec(ms);
-
-    print(" ] ");
-
-    print(msg);
-    print("\n");
-    con_color = save;
+    /* Kernel log lines are the only white text on screen; net.c's net_log()
+     * temporarily switches con_log_color to light grey so "Internet" logging
+     * stands out. */
+    klog_emit(msg, 1, con_log_color);
 }
 
 void print_dec_pad(uint32_t n, int width) {
@@ -994,8 +981,11 @@ static int kb_ring_pop(uint8_t* out) {
  * else for get_key. Returns 1 when Ctrl+C is seen. */
 static int ctrlc_poll(void) {
     int got_cc = 0;
-    while (inb(0x64) & 1) {
-        uint8_t sc = inb(0x60);
+    for (;;) {
+        uint8_t st = inb(0x64), sc;
+        if (!(st & 1)) break;
+        sc = inb(0x60);
+        if (st & 0x20) { mouse_feed(sc); continue; }       /* from the mouse, not the keyboard */
         switch (sc) {
         case 0x2A: case 0x36: shift = 1; break;
         case 0xAA: case 0xB6: shift = 0; break;
@@ -1018,13 +1008,18 @@ extern void net_poll(void);
 static uint8_t next_scancode(void) {
     while (1) {
         uint8_t sc;
+        uint8_t st;
         if (kb_ring_pop(&sc)) return sc;
-        if (!(inb(0x64) & 1)) {
+        st = inb(0x64);
+        if (!(st & 1)) {
             net_poll();                 /* answer ARP/ping, notice a plugged cable */
+            gfx_console_idle();         /* blink the cursor on a framebuffer console */
             asm volatile ("hlt");
             continue;
         }
-        return inb(0x60);
+        sc = inb(0x60);
+        if (st & 0x20) { mouse_feed(sc); continue; }        /* a mouse byte, not a key */
+        return sc;
     }
 }
 
@@ -1065,7 +1060,17 @@ int get_key() {
 
 int key_available(void)
 {
-    return (inb(0x64) & 1);
+    /* The timer's Ctrl+C sniff drains the controller while a program runs and
+     * parks the scancodes in kb_ring (get_key drains that ring first), so a key
+     * typed during a program is only visible here if the ring is checked too.
+     * Without this a program polling key_available() never sees any input. */
+    if (kb_ring_count()) return 1;
+    for (;;) {
+        uint8_t st = inb(0x64);
+        if (!(st & 1)) return 0;
+        if (!(st & 0x20)) return 1;
+        mouse_feed(inb(0x60));          /* a mouse byte is not a key: take it out of the way */
+    }
 }
 
 // STRING HELPERS
@@ -1094,12 +1099,160 @@ int read_line_eof = 0;
  * typed (and edited) instead of the real text */
 static int rl_mask = 0;
 
+/* ---- kernel log lines ----
+ *
+ * A log line normally prints where the cursor is. Lines that arrive on their
+ * own (the network code noticing a plugged-in cable while the shell waits for
+ * a key) are different, they must not trample what the user is doing:
+ *   - while the shell is waiting for a command, the line being typed moves
+ *     below the log (prompt and typed text are redrawn, the cursor stays in
+ *     the text);
+ *   - while a program is running (a text editor or any other full-screen
+ *     program) the line is held back, and shown when the shell is back,
+ *     with the time stamp of when it really happened.
+ * Everything a program logs by itself is still printed at once. */
+static int rl_active = 0, rl_start = 0, rl_len = 0, rl_pos = 0;
+
+#define KLOG_MAX 32
+struct klog { uint32_t t; uint16_t color; uint8_t stamped; char text[180]; };
+static struct klog klog_q[KLOG_MAX];
+static int klog_first = 0, klog_count = 0, klog_dropped = 0;
+static int klog_async_depth = 0;
+
+void klog_async_begin(void) { klog_async_depth++; }
+void klog_async_end(void) { if (klog_async_depth > 0) klog_async_depth--; }
+
+static void klog_print_entry(const struct klog* e)
+{
+    uint16_t saved = con_color;
+    con_color = e->color;
+    if (e->stamped) {
+        uint32_t ms = e->t % 1000;
+        print("[ ");
+        print_dec(e->t / 1000);
+        print(".");
+        if (ms < 100) console_putc('0');
+        if (ms < 10) console_putc('0');
+        print_dec(ms);
+        print(" ] ");
+    }
+    print(e->text);
+    print("\n");
+    con_color = saved;
+}
+
+/* the log goes where the prompt is, the prompt and the typed text go below it */
+static void klog_show_over_prompt(const struct klog* e)
+{
+    uint16_t saved[VGA_WIDTH];
+    int row = rl_start / VGA_WIDTH;
+    int plen = rl_start - row * VGA_WIDTH;
+    int last_row = (rl_start + rl_len) / VGA_WIDTH;
+    int i, c;
+
+    if (last_row >= VGA_HEIGHT) last_row = VGA_HEIGHT - 1;
+    for (i = 0; i < plen; i++) saved[i] = VGA[row * VGA_WIDTH + i];
+    for (c = row * VGA_WIDTH; c < (last_row + 1) * VGA_WIDTH; c++) VGA[c] = (uint16_t)(con_color | ' ');
+
+    cursor = row * VGA_WIDTH;
+    klog_print_entry(e);
+    if (cursor >= VGA_WIDTH * VGA_HEIGHT) { scroll(); cursor -= VGA_WIDTH; }
+
+    for (i = 0; i < plen; i++) VGA[cursor + i] = saved[i];
+    rl_start = cursor + plen;
+    cursor = rl_start;
+    for (i = 0; i < rl_len; i++) {
+        if (cursor >= VGA_WIDTH * VGA_HEIGHT) {
+            scroll();
+            rl_start -= VGA_WIDTH;
+            cursor = rl_start + i;
+        }
+        VGA[cursor] = con_color | (rl_mask ? '*' : input_line[i]);
+        last_text_attr = con_color;
+        cursor++;
+    }
+    if (rl_start + rl_pos >= VGA_WIDTH * VGA_HEIGHT) {
+        scroll();
+        rl_start -= VGA_WIDTH;
+    }
+    cursor = rl_start + rl_pos;
+    sync_cursor();
+}
+
+void klog_emit(const char* text, int stamped, uint16_t color)
+{
+    struct klog e;
+    int i;
+    e.t = get_uptime_ms();
+    e.color = color;
+    e.stamped = (uint8_t)stamped;
+    for (i = 0; text[i] && i < (int)sizeof e.text - 1; i++) e.text[i] = text[i];
+    e.text[i] = 0;
+
+    if (klog_async_depth > 0) {
+        if (tanja_exit_active) {                         /* a program owns the screen: hold the line */
+            struct klog* q;
+            if (klog_count == KLOG_MAX) {
+                klog_first = (klog_first + 1) % KLOG_MAX;
+                klog_count--;
+                klog_dropped++;
+            }
+            q = &klog_q[(klog_first + klog_count) % KLOG_MAX];
+            q->t = e.t; q->color = e.color; q->stamped = e.stamped;
+            for (i = 0; e.text[i]; i++) q->text[i] = e.text[i];
+            q->text[i] = 0;
+            klog_count++;
+            return;
+        }
+        if (rl_active && read_line_echo) {               /* the user is typing a command */
+            klog_show_over_prompt(&e);
+            return;
+        }
+        if (cursor % VGA_WIDTH) console_putc('\n');      /* never in the middle of a line */
+    }
+    klog_print_entry(&e);
+}
+
+/* the shell is back: show what was held, each with the time it happened */
+void klog_flush(void)
+{
+    int i;
+    if (klog_count == 0 && klog_dropped == 0) return;
+    if (cursor % VGA_WIDTH) console_putc('\n');
+    if (klog_dropped) {
+        struct klog d;
+        const char* m = " earlier kernel messages were dropped";
+        int n = 0, k;
+        char num[12];
+        int v = klog_dropped, nd = 0;
+        d.t = klog_count ? klog_q[klog_first].t : get_uptime_ms();
+        d.color = con_log_color;
+        d.stamped = 1;
+        if (v == 0) num[nd++] = '0';
+        while (v > 0) { num[nd++] = (char)('0' + v % 10); v /= 10; }
+        while (nd > 0) d.text[n++] = num[--nd];
+        for (k = 0; m[k]; k++) d.text[n++] = m[k];
+        d.text[n] = 0;
+        klog_print_entry(&d);
+    }
+    for (i = 0; i < klog_count; i++) klog_print_entry(&klog_q[(klog_first + i) % KLOG_MAX]);
+    klog_first = 0;
+    klog_count = 0;
+    klog_dropped = 0;
+}
+
+
 void read_line(char* buffer, int max_len) {
     char* line = input_line;
-    int pos = 0;
-    int len = 0;
-    int prompt_start = cursor;
     int eof = 0;
+
+    /* The editor's state lives in file-scope variables so that a kernel log line
+     * arriving while the user types can move the whole line below it (see
+     * klog_show_over_prompt). */
+    rl_pos = 0;
+    rl_len = 0;
+    rl_start = cursor;
+    rl_active = 1;
 
     read_line_eof = 0;
 
@@ -1120,7 +1273,7 @@ void read_line(char* buffer, int max_len) {
 
         if (key == 3) { /* Ctrl+C: cancel the line, like a real tty */
             line[0] = 0;
-            len = 0;
+            rl_len = 0;
             console_putc('^');
             console_putc('C');
             console_putc('\n');
@@ -1129,25 +1282,25 @@ void read_line(char* buffer, int max_len) {
 
         if (key == 8 || key == KEY_BACKSPACE) {
 
-            if (pos > 0) {
+            if (rl_pos > 0) {
 
-                for (int i = pos - 1; i < len - 1; i++)
+                for (int i = rl_pos - 1; i < rl_len - 1; i++)
                     line[i] = line[i + 1];
 
-                len--;
-                pos--;
+                rl_len--;
+                rl_pos--;
 
-                line[len] = 0;
+                line[rl_len] = 0;
 
                 if (!read_line_echo) continue;   /* program echoes */
 
-                cursor = prompt_start;
+                cursor = rl_start;
 
-                for (int i = 0; i < len; i++) {
+                for (int i = 0; i < rl_len; i++) {
                     if (cursor >= VGA_WIDTH * VGA_HEIGHT) {
                         scroll();
-                        prompt_start -= VGA_WIDTH;
-                        cursor = prompt_start + i;
+                        rl_start -= VGA_WIDTH;
+                        cursor = rl_start + i;
                     }
                     VGA[cursor] = con_color | (rl_mask ? '*' : line[i]);
                     last_text_attr = con_color;
@@ -1157,7 +1310,7 @@ void read_line(char* buffer, int max_len) {
                 if (cursor < VGA_WIDTH * VGA_HEIGHT)
                     VGA[cursor] = con_color | ' ';
 
-                cursor = prompt_start + pos;
+                cursor = rl_start + rl_pos;
                 sync_cursor();
             }
 
@@ -1167,9 +1320,9 @@ void read_line(char* buffer, int max_len) {
 
         if (key == KEY_LEFT) {
 
-            if (pos > 0) {
-                pos--;
-                cursor = prompt_start + pos;
+            if (rl_pos > 0) {
+                rl_pos--;
+                cursor = rl_start + rl_pos;
                 sync_cursor();
             }
 
@@ -1179,9 +1332,9 @@ void read_line(char* buffer, int max_len) {
 
         if (key == KEY_RIGHT) {
 
-            if (pos < len) {
-                pos++;
-                cursor = prompt_start + pos;
+            if (rl_pos < rl_len) {
+                rl_pos++;
+                cursor = rl_start + rl_pos;
                 sync_cursor();
             }
 
@@ -1195,46 +1348,48 @@ void read_line(char* buffer, int max_len) {
 
         if (key >= 32 && key <= 126) {
 
-            if (len < INPUT_BUFFER_SIZE - 1) {
+            if (rl_len < INPUT_BUFFER_SIZE - 1) {
 
-                for (int i = len; i > pos; i--)
+                for (int i = rl_len; i > rl_pos; i--)
                     line[i] = line[i - 1];
 
-                line[pos] = key;
+                line[rl_pos] = key;
 
-                len++;
-                pos++;
+                rl_len++;
+                rl_pos++;
 
-                line[len] = 0;
+                line[rl_len] = 0;
 
                 if (!read_line_echo) continue;   /* program echoes */
 
-                cursor = prompt_start;
+                cursor = rl_start;
 
-                for (int i = 0; i < len; i++) {
+                for (int i = 0; i < rl_len; i++) {
                     if (cursor >= VGA_WIDTH * VGA_HEIGHT) {
                         scroll();
-                        prompt_start -= VGA_WIDTH;
-                        cursor = prompt_start + i;
+                        rl_start -= VGA_WIDTH;
+                        cursor = rl_start + i;
                     }
                     VGA[cursor] = con_color | (rl_mask ? '*' : line[i]);
                     last_text_attr = con_color;
                     cursor++;
                 }
 
-                if (prompt_start + pos >= VGA_WIDTH * VGA_HEIGHT) {
+                if (rl_start + rl_pos >= VGA_WIDTH * VGA_HEIGHT) {
                     scroll();
-                    prompt_start -= VGA_WIDTH;
+                    rl_start -= VGA_WIDTH;
                 }
 
-                cursor = prompt_start + pos;
+                cursor = rl_start + rl_pos;
                 sync_cursor();
             }
         }
     }
 
 
-    int copy_len = len;
+    rl_active = 0;
+
+    int copy_len = rl_len;
 
     if (copy_len >= max_len)
         copy_len = max_len - 1;
@@ -2544,17 +2699,35 @@ static void boot_size_pools(uint32_t ram_top, uint32_t ram_total_mib) {
 
 void kernel_main(uint32_t mb_magic, uint32_t mb_addr)
 {
+    if (mb_magic == MULTIBOOT2_BOOTLOADER_MAGIC) {
+        mb_addr = multiboot2_normalize(mb_magic, mb_addr);
+        mb_magic = MULTIBOOT_BOOTLOADER_MAGIC;
+    }
+
     fpu_init(); // must run before any FPU instruction executes - JIT'd
                 // TanjaOS-C programs can use float/double from their
                 // very first instruction, so this has to come first.
 
-    underline_cursor();
+    /* A framebuffer set up by the boot loader: run the console on it, in a RAM
+     * buffer of text cells that gfx.c paints. Otherwise it is plain VGA text. */
+    if (gfx_init(mb_magic, mb_addr)) {
+        VGA = gfx_console_shadow();
+        gfx_console_enable(1);
+    } else {
+        underline_cursor();
+    }
     clear_screen();
 
     timer_init();
     idt_init(); // enables real IRQ0-driven millisecond ticks (see idt.c)
 
     boot_log("Kernel starting");
+    if (gfx_available()) {
+        char gl[80];
+        snprintf(gl, sizeof gl, "Graphics: %ux%u, %u bpp framebuffer at 0x%x",
+                 gfx_width(), gfx_height(), gfx_bpp(), (unsigned)(uintptr_t)gfx_framebuffer());
+        boot_log(gl);
+    }
 
     /* Size the Linux compat regions (ld.so, mmap, PIE exe, stack) to the
  * actual RAM of this machine. mem_lower + mem_upper only describes the

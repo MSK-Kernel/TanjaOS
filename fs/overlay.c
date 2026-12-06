@@ -138,10 +138,17 @@ static int is_blocked(const char* p) {
  * tree is in a settled state, never half-way through create+write), let
  * kernel/store.c mirror it into the boot image on disk. */
 extern void store_sync_boot(void);
+static int l_stat(const char* p, struct iso_node* n);
 static void boot_changed(const char* p) {
-    if (p && p[0] == '/' && p[1] == 'b' && p[2] == 'o' && p[3] == 'o' && p[4] == 't' &&
-        (p[5] == 0 || p[5] == '/'))
+    struct iso_node n;
+    if (!p) return;
+    if (p[0] == '/' && p[1] == 'b' && p[2] == 'o' && p[3] == 'o' && p[4] == 't' &&
+        (p[5] == 0 || p[5] == '/')) {
         store_sync_boot();
+        return;
+    }
+    /* anything else that is a file of the boot image (/boot.catalog) */
+    if (ovl_active && l_stat(p, &n) == 0) store_sync_boot();
 }
 
 /* Entries of directory p that live in the RAM layer (copied-up or new), same
@@ -418,7 +425,7 @@ static uint32_t o_get_file_size(void* sb, const char* p) {
     return 0;
 }
 
-/* ---- merged directory listing ---------------------------------- */
+/* merged directory listing */
 
 #define LIST_LIMIT 16000
 
@@ -526,7 +533,7 @@ static int o_dir_is_empty(void* sb, const char* p) {
     return 1;
 }
 
-/* ---- delete / attributes ---------------------------------------- */
+/* delete / attributes */
 
 static int o_delete_file_impl(void* sb, const char* p) {
     struct iso_node n;
@@ -660,7 +667,7 @@ int ovl_revert(const char* abs) {
     return l_stat(abs, &n) == 0 && !n.is_dir ? 0 : -1;
 }
 
-/* ---- zero-copy view of an ISO file ------------------------------- */
+/* zero-copy view of an ISO file */
 
 /* exec and the Linux layer ask for a direct pointer to a file's bytes.
  * ramfs files have one; ISO files get a small RAM cache instead. Files
@@ -711,7 +718,7 @@ const char* ovl_iso_data_ptr(const char* abs, uint32_t* size_out) {
     }
 }
 
-/* ---- setup ------------------------------------------------------ */
+/* setup */
 
 int ovl_active_now(void) { return ovl_active; }
 

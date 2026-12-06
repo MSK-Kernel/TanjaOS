@@ -74,7 +74,7 @@ int iso_v_read_range(struct iso_vol* v, const struct iso_node* n, uint32_t offse
                      void* buf, uint32_t cap, uint32_t* got);
 const char* iso_v_name_style(const struct iso_vol* v);
 
-/* ---- writing (a volume on a writable disk: the installed boot image) ---- */
+/* writing (a volume on a writable disk: the installed boot image) */
 
 /* data source for iso_v_put_file(): fill buf with n bytes at offset off, 0 = ok */
 typedef int (*iso_src_fn)(void* ctx, uint32_t off, void* buf, uint32_t n);

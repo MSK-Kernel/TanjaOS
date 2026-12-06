@@ -179,6 +179,55 @@ regenerate it to refresh the roots). No TLS 1.3. The clock is the CMOS RTC
 it is weaker on CPUs without RDRAND.
 Try it locally: 'python3 -m http.server 8000' in a dir of source files on the host.
 
+3. Graphics and the boot video mode
+
+The kernel draws on the Multiboot framebuffer (kernel/gfx.c): 15/16/24/32 bpp,
+pixel/rect/blit/text, the text console on a shadow of the 80x25 cells, Terminus
+fonts, and an opt-in PS/2 mouse (kernel/mouse.c). Programs reach it through
+include/gfx.h and include/mouse.h: bin/fbinfo.c prints what the firmware gave us,
+bin/gfxdemo.c draws on it.
+
+The mode is requested by the Multiboot header in arch/x86/boot/boot.asm, which
+asks for 1024x768x32. GRUB reads that header, switches to the closest mode it
+has and passes the framebuffer address in the Multiboot info (its colour fields
+are at byte offset 112, not 110). The GRUB config only has to load the video
+drivers:
+
+    menuentry "TanjaOS" {
+      insmod all_video
+      multiboot /boot/kernel/kernel live
+      boot
+    }
+
+'set gfxpayload=...' in grub.cfg does nothing for this kernel, and switching the
+menuentry to multiboot2 does not change that: GRUB builds the multiboot2 loader
+from the same source as the multiboot one, and both overwrite gfxpayload from
+the kernel header before the mode is set (grub_multiboot_set_console() writes
+"WxHxD,WxH,auto" into the variable). Measured on GRUB 2.06 with a probe kernel
+that prints the framebuffer tag it was given: header 1024x768x32 plus
+gfxpayload=1280x800x32 (or 640x480x32) gave 1024x768x32; a multiboot2 kernel
+with no framebuffer tag got the 0xB8000 text framebuffer; a header asking for
+0x0x0, which turns into "auto", gave 800x600x24; gfxpayload=text was ignored
+too. The header is the only knob.
+
+Without those modules, or where VBE has no such mode, we are started in plain
+VGA text mode and the console stays on 0xB8000; everything still works. A
+framebuffer above 4 GiB is rejected, because the kernel runs without paging.
+Programs that talk to VGA themselves (0xB8000 text, mode 13h at 0xA0000) do not
+show up under a framebuffer.
+
+Change the default with MB_GFX_W/H/D in boot.asm, or on the command line:
+'make GFX=1280x800x32' assembles the header with that mode, 'make GFX=text'
+builds a kernel whose header asks for no video mode at all, so GRUB keeps its
+text console. A built kernel can be switched the same way, no rebuild:
+
+    python3 tools/gfxmode.py arch/x86/boot/tanja-base                # print the request
+    python3 tools/gfxmode.py arch/x86/boot/tanja-base 1280x800x32    # ask for that mode
+    python3 tools/gfxmode.py arch/x86/boot/tanja-base text           # no video: text mode
+
+It rewrites the header in place (flags, checksum, mode_type, width, height,
+depth), so it only lasts until the next build.
+
 ## Virtual File System (VFS)
 
 TanjaOS now uses a Virtual File System layer (include/vfs.h + fs/vfs.c)

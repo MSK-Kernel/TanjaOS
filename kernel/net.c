@@ -22,17 +22,29 @@ extern uint16_t con_color;              /* current console attribute (kernel.c) 
 
 extern void print_dec(uint32_t n);
 
+extern void klog_emit(const char* text, int stamped, uint16_t color);
+extern void klog_async_begin(void);
+extern void klog_async_end(void);
+
+/* The line is handed to the kernel log (kernel/kernel.c), which prints it at
+ * once, or - when it comes out of net_poll() while the user is typing or a
+ * program owns the screen - puts it where it does no harm. */
 static void net_emit(const char* dev, int idx, const char* msg) {
-    uint16_t save = con_color;
-    con_color = CON_NET_COLOR;
-    print(dev);
+    char line[180];
+    int n = 0, i;
+    for (i = 0; dev[i] && n < 60; i++) line[n++] = dev[i];
     if (idx >= 0) {
-        print_dec((uint32_t)idx);
+        char d[12];
+        int nd = 0, v = idx;
+        if (v == 0) d[nd++] = '0';
+        while (v > 0) { d[nd++] = (char)('0' + v % 10); v /= 10; }
+        while (nd > 0) line[n++] = d[--nd];
     }
-    print(": ");
-    print(msg);
-    print("\n");
-    con_color = save;
+    line[n++] = ':';
+    line[n++] = ' ';
+    for (i = 0; msg[i] && n < (int)sizeof line - 1; i++) line[n++] = msg[i];
+    line[n] = 0;
+    klog_emit(line, 0, CON_NET_COLOR);
 }
 
 /* A line about one card: "eth<N>: ..." */
@@ -475,18 +487,25 @@ static void net_poll_inner(void) {
     }
 }
 
+static void log_cfg(const char* how);
+static void net_log_dev(int idx, const char* msg);
+static int cur_nic;
+
 void net_poll(void) {
     if (!nic_ok) return;
     net_poll_inner();
     uint32_t now = get_uptime_ms();
     if (now - last_link_check >= 1000) {
         last_link_check = now;
+        klog_async_begin();      /* what gets logged below happens on its own, not because of a command */
         int l = nic.link();
         if (l && !last_link && !cfg.ip && !in_dhcp) {       /* cable plugged in later */
             last_link = l;
-            net_dhcp();
+            if (net_dhcp() == 0) log_cfg("DHCP");
+            else net_log_dev(cur_nic, "cable plugged in, but DHCP got no answer");
         }
         last_link = l;
+        klog_async_end();
     }
 }
 

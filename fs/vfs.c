@@ -77,6 +77,7 @@ static const char* canon_fstype(const char* name) {
     int i;
     for (i = 0; ext[i]; i++) if (my_strcmp(name, ext[i]) == 0) return "ext4";
     for (i = 0; fat[i]; i++) if (my_strcmp(name, fat[i]) == 0) return "vfat";
+    if (my_strcmp(name, "tanjafs") == 0) return "vfs";          /* the old name keeps working */
     return name;
 }
 

@@ -124,6 +124,7 @@ struct vfs_bdev* vfs_bdev_at(int index);         /* NULL if out of range */
 /* devfs: the filesystem mounted at /dev. One node per registered block
    device (fs_init() registers the type and mounts it). */
 const struct vfs_ops* devfs_get_ops(void);
+const struct vfs_ops* vfs_get_ops(void);      /* the "vfs" filesystem: a TanjaOS disk or ISO (fs/tanjafs.c) */
 
 /* Probe ATA / AHCI and register any drives that are present.
    Called once at boot. */

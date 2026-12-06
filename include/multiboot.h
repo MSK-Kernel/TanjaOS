@@ -4,9 +4,15 @@
 #include <stdint.h>
 
 #define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002
+#define MULTIBOOT2_BOOTLOADER_MAGIC 0x36D76289
+
+/* Convert Multiboot 2 information tags into the Multiboot 1-compatible
+ * structure consumed by the existing kernel subsystems. */
+uint32_t multiboot2_normalize(uint32_t magic, uint32_t info_addr);
 #define MULTIBOOT_FLAG_MEM         0x00000001   /* mem_lower/mem_upper valid */
 #define MULTIBOOT_FLAG_MODS        0x00000008
 #define MULTIBOOT_FLAG_MMAP        0x00000040   /* mmap_addr/mmap_length valid */
+#define MULTIBOOT_FLAG_FRAMEBUFFER 0x00001000   /* framebuffer_* fields valid */
 
 // Only the fields we actually use are named; the rest are kept as
 // padding so the layout still matches the real multiboot1 info struct.
@@ -32,6 +38,15 @@ typedef struct multiboot_info {
     uint16_t vbe_interface_seg;
     uint16_t vbe_interface_off;
     uint16_t vbe_interface_len;
+    /* video mode the boot loader set up (MULTIBOOT_FLAG_FRAMEBUFFER) */
+    uint64_t framebuffer_addr;
+    uint32_t framebuffer_pitch;
+    uint32_t framebuffer_width;
+    uint32_t framebuffer_height;
+    uint8_t  framebuffer_bpp;
+    uint8_t  framebuffer_type;        /* 0 indexed, 1 direct RGB, 2 EGA text */
+    uint8_t  fb_pad[2];               /* the colour info is a 4-byte aligned union: offset 112 */
+    uint8_t  color_info[6];           /* type 1: red pos/size, green pos/size, blue pos/size */
 } __attribute__((packed)) multiboot_info_t;
 
 // One memory-map entry (MULTIBOOT_FLAG_MMAP). size counts the bytes after

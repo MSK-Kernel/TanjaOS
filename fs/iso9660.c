@@ -657,7 +657,7 @@ int iso_probe(void)
     return 0;
 }
 
-/* ---- explicit-volume API (a second ISO / disk besides the boot one) ---- */
+/* explicit-volume API (a second ISO / disk besides the boot one) */
 
 int iso_vol_open(struct iso_vol* v, struct vfs_bdev* d)
 {
@@ -672,7 +672,7 @@ int iso_vol_open(struct iso_vol* v, struct vfs_bdev* d)
     return 0;
 }
 
-/* ---- writing to a volume on a writable disk (the installed boot image) ----
+/* writing to a volume on a writable disk (the installed boot image)
  *
  * An ISO has no free-space map, so new data is appended after the end of the
  * image: the volume size in the primary volume descriptor says where that is,
@@ -980,7 +980,7 @@ const char* iso_v_name_style(const struct iso_vol* v) {
     return style_names[v->active ? v->style : 0];
 }
 
-/* ---- boot volume (what the overlay uses) ---- */
+/* boot volume (what the overlay uses) */
 
 int iso_lookup(const char* path, struct iso_node* out) { return iso_v_lookup(&iso_primary, path, out); }
 int iso_list(const char* path, char* buf, uint32_t cap, uint32_t* size) { return iso_v_list(&iso_primary, path, buf, cap, size); }

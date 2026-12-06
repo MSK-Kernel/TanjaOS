@@ -2,7 +2,7 @@
 #include "../include/vfs.h"
 #include "../include/ramfs.h"
 #include "../include/overlay.h"
-extern const struct vfs_ops* tanjafs_get_ops(void);
+extern const struct vfs_ops* vfs_get_ops(void);
 extern const struct vfs_ops* iso9660_get_ops(void);
 extern const struct vfs_ops* extfs_get_ops(void);
 extern const struct vfs_ops* fatfs_get_ops(void);
@@ -67,7 +67,7 @@ void fs_init(void) {
        is mounted here (after the probe) because vfs_init() above wipes
        the mount table on every fs_init(). */
     vfs_register_fstype(devfs_get_ops());
-    vfs_register_fstype(tanjafs_get_ops());   /* mount a TanjaOS disk (read-only) */
+    vfs_register_fstype(vfs_get_ops());   /* mount a TanjaOS disk (read-only) */
     vfs_register_fstype(iso9660_get_ops());   /* mount a CD/ISO (read-only) */
     vfs_register_fstype(extfs_get_ops());     /* ext2 / ext3 / ext4 (read-only) */
     vfs_register_fstype(fatfs_get_ops());     /* FAT12 / FAT16 / FAT32, vfat (read-only) */

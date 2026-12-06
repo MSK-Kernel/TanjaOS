@@ -14,7 +14,7 @@ int blk_read(struct vfs_bdev* d, uint64_t off, void* buf, uint32_t len);
  * Called once from vfs_probe_drives(). */
 void vfs_scan_partitions(void);
 
-/* ---- tiny helpers shared by the filesystem drivers (no libc here) ---- */
+/* tiny helpers shared by the filesystem drivers (no libc here) */
 
 static inline uint16_t rd16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static inline uint32_t rd32(const uint8_t* p) {

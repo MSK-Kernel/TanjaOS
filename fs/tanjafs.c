@@ -241,7 +241,7 @@ static int t_read_file(void* sb, const char* p, char* buf, uint32_t* size) {
     return 0;
 }
 
-/* ---- directory listing ---- */
+/* directory listing */
 
 static int name_in(const char* list, uint32_t len, const char* name, int nl) {
     uint32_t i = 0;
@@ -338,7 +338,7 @@ static int t_dir_is_empty(void* sb, const char* p) {
     return sz == 0;
 }
 
-/* ---- everything that would write ---- */
+/* everything that would write */
 
 static int ro_denied(void) { fs_errno = 13; return -2; }
 static int t_create_file(void* sb, const char* p) { (void)sb; (void)p; return ro_denied(); }
@@ -599,7 +599,7 @@ static void fill_ops(struct vfs_ops* o, const char* name,
     o->unmount = tfs_unmount;
 }
 
-const struct vfs_ops* tanjafs_get_ops(void) {
+const struct vfs_ops* vfs_get_ops(void) {
     fill_ops(&tfs_ops, "vfs", tfs_mount);
     return &tfs_ops;
 }

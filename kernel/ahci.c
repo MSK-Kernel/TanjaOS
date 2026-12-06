@@ -297,7 +297,7 @@ int ahci_write_sectors(uint64_t lba, uint16_t count, const void* buf) {
     return ahci_do_command(0xEA /* FLUSH CACHE EXT */, 0, 0, 0, 0);
 }
 
-// ---- ATAPI (CD/DVD) on an AHCI port ---------------------------------------
+// ATAPI (CD/DVD) on an AHCI port
 //
 // On machines whose BIOS only offers AHCI mode the optical drive is a SATA
 // ATAPI device on an AHCI port and does not exist on the legacy IDE ports at
@@ -498,7 +498,7 @@ int ahci_cd_read_blocks(uint32_t lba, uint32_t count, void* buf) {
 
 static inline uint16_t rd16w(const uint8_t* b, int word) { return (uint16_t)(b[word * 2] | (b[word * 2 + 1] << 8)); }
 
-// ---- additional SATA disks (read-only) ----------------------------------------
+// additional SATA disks (read-only)
 //
 // ahci_init() above drives exactly one SATA disk (the one the Storefile lives
 // on). Every other SATA disk on the controller is made available here, so a

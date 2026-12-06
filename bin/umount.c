@@ -74,7 +74,7 @@ static void unmount_one(const char* mp) {
     if (path_inside(cwd, mp)) {
         print("umount: ");
         print(mp);
-        print(": target is busy (current directory is inside it)\n");
+        print(": target is busy\n");
         return;
     }
     if (vfs_unmount(mp) != 0) {

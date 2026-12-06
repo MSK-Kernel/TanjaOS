@@ -12,6 +12,5 @@ void main(char* args) {
     }
 
     store_save();
-    print("Filesystem synced to disk.\n");
 }
 

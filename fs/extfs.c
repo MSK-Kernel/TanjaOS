@@ -69,7 +69,7 @@ struct inode {
     uint8_t iblock[60];
 };
 
-/* ---- block cache: direct mapped, pointers valid until the next getblk() on the same slot ---- */
+/* block cache: direct mapped, pointers valid until the next getblk() on the same slot */
 
 static uint8_t* getblk(struct ext* e, uint64_t blk)
 {
@@ -84,7 +84,7 @@ static uint8_t* getblk(struct ext* e, uint64_t blk)
     return data;
 }
 
-/* ---- inodes ---- */
+/* inodes */
 
 static int read_inode(struct ext* e, uint32_t ino, struct inode* in)
 {
@@ -122,7 +122,7 @@ static int read_inode(struct ext* e, uint32_t ino, struct inode* in)
     return 0;
 }
 
-/* ---- logical -> physical block ---- */
+/* logical -> physical block */
 
 /* 0 = mapped (*pblk, 0 = hole), 1 = uninitialised extent (reads as zeros), -1 = error */
 static int bmap(struct ext* e, const struct inode* in, uint32_t lblk, uint64_t* pblk)
@@ -203,7 +203,7 @@ static int bmap(struct ext* e, const struct inode* in, uint32_t lblk, uint64_t* 
     }
 }
 
-/* ---- file data ---- */
+/* file data */
 
 /* read up to len bytes at offset; returns bytes read or -1 */
 static int64_t read_data(struct ext* e, const struct inode* in, uint64_t off, uint8_t* buf, uint64_t len)
@@ -245,7 +245,7 @@ static int64_t read_data(struct ext* e, const struct inode* in, uint64_t off, ui
     return (int64_t)done;
 }
 
-/* ---- directories ---- */
+/* directories */
 
 /* callback returns non-zero to stop */
 typedef int (*dir_cb)(void* ctx, const uint8_t* name, uint32_t nl, uint32_t ino, uint32_t ftype);
@@ -289,7 +289,7 @@ static int find_cb(void* ctx, const uint8_t* name, uint32_t nl, uint32_t ino, ui
     return 1;
 }
 
-/* ---- path resolution (with symlinks) ---- */
+/* path resolution (with symlinks) */
 
 static int resolve(struct ext* e, uint32_t start_ino, const char* path, int follow_last,
                    struct inode* out, int depth);
@@ -369,7 +369,7 @@ static int lookup(struct ext* e, const char* path, struct inode* out)
     return resolve(e, EXT_ROOT_INO, path, 1, out, 0);
 }
 
-/* ---- VFS operations ---- */
+/* VFS operations */
 
 static int x_file_exists(void* sb, const char* p) {
     struct inode in;
@@ -479,7 +479,7 @@ static int x_ro_chmod(void* sb, const char* p, int v) { (void)sb; (void)p; (void
 static int x_ro_at(void* sb, const char* p, uint32_t o, const char* d, uint32_t n) { (void)sb; (void)p; (void)o; (void)d; (void)n; return VFS_EACCES; }
 static int x_ro_prealloc(void* sb, const char* p, uint32_t n) { (void)sb; (void)p; (void)n; return VFS_EACCES; }
 
-/* ---- probe / mount ---- */
+/* probe / mount */
 
 /* 2, 3 or 4 when the device holds an ext2/3/4 filesystem, else 0 */
 int extfs_probe(struct vfs_bdev* dev)

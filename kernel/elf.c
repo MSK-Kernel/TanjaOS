@@ -58,6 +58,26 @@ extern int cursor;
 extern void sync_cursor(void);
 extern int get_key(void);
 extern int key_available(void);
+extern int snprintf(char* str, size_t size, const char* fmt, ...);
+extern void klog_flush(void);
+extern int gfx_available(void);
+extern uint32_t gfx_width(void);
+extern uint32_t gfx_height(void);
+extern uint32_t gfx_pitch(void);
+extern uint32_t gfx_bpp(void);
+extern void* gfx_framebuffer(void);
+extern uint32_t gfx_pixel(uint32_t rgb);
+extern void gfx_put_pixel(int x, int y, uint32_t rgb);
+extern void gfx_fill_rect(int x, int y, int w, int h, uint32_t rgb);
+extern void gfx_blit(const uint32_t* src, int src_pitch, int dx, int dy, int w, int h);
+extern void gfx_draw_text(int x, int y, const char* s, uint32_t fg, uint32_t bg);
+extern void gfx_console_enable(int on);
+extern int gfx_console_active(void);
+extern int mouse_enable(int on);
+extern int mouse_available(void);
+extern void mouse_get(int* x, int* y, int* buttons);
+extern void mouse_set_position(int x, int y);
+extern void mouse_set_bounds(int width, int height);
 extern void read_line(char* buf, int max_len);
 extern void read_line_secret(char* buf, int max_len);
 extern int strlen(const char* s);
@@ -184,6 +204,7 @@ struct tanja_export {
 static const struct tanja_export tanja_exports[] = {
     { "print", (void*)print },
     { "printf", (void*)printf },
+    { "snprintf", (void*)snprintf },
     { "itoa", (void*)itoa },
     { "print_n", (void*)print_n },
     { "print_color", (void*)print_color },
@@ -202,6 +223,24 @@ static const struct tanja_export tanja_exports[] = {
     { "sync_cursor", (void*)sync_cursor },
     { "get_key", (void*)get_key },
     { "key_available", (void*)key_available },
+    { "gfx_available", (void*)gfx_available },
+    { "gfx_width", (void*)gfx_width },
+    { "gfx_height", (void*)gfx_height },
+    { "gfx_pitch", (void*)gfx_pitch },
+    { "gfx_bpp", (void*)gfx_bpp },
+    { "gfx_framebuffer", (void*)gfx_framebuffer },
+    { "gfx_pixel", (void*)gfx_pixel },
+    { "gfx_put_pixel", (void*)gfx_put_pixel },
+    { "gfx_fill_rect", (void*)gfx_fill_rect },
+    { "gfx_blit", (void*)gfx_blit },
+    { "gfx_draw_text", (void*)gfx_draw_text },
+    { "gfx_console_enable", (void*)gfx_console_enable },
+    { "gfx_console_active", (void*)gfx_console_active },
+    { "mouse_enable", (void*)mouse_enable },
+    { "mouse_available", (void*)mouse_available },
+    { "mouse_get", (void*)mouse_get },
+    { "mouse_set_position", (void*)mouse_set_position },
+    { "mouse_set_bounds", (void*)mouse_set_bounds },
     { "read_line", (void*)read_line },
     { "read_line_secret", (void*)read_line_secret },
     { "strlen", (void*)strlen },
@@ -827,6 +866,11 @@ int elf_run(const uint8_t* image, uint32_t size, const char* path, const char* a
         int save_active = tanja_exit_active;
         int save_jmp[5];
         uint16_t save_color = con_color;
+        /* Console and mouse belong to the shell: a program may switch them
+ * (gfxdemo draws straight on the framebuffer), so remember how they
+ * were and put them back however the program leaves. */
+        int save_con = gfx_console_active();
+        int save_mouse = mouse_available();
         memcpy(save_jmp, tanja_exit_jmp, sizeof save_jmp);
         tanja_exit_active = 1;
         /* Everything this program prints (it calls the kernel's print/
@@ -842,6 +886,11 @@ int elf_run(const uint8_t* image, uint32_t size, const char* path, const char* a
         con_color = save_color;
         memcpy(tanja_exit_jmp, save_jmp, sizeof save_jmp);
         tanja_exit_active = save_active;
+        /* Restore the shell's screen before flushing the log, so lines held
+ * during the program land on a visible console. */
+        if (gfx_console_active() != save_con) gfx_console_enable(save_con);
+        if (mouse_available() != save_mouse) mouse_enable(save_mouse);
+        if (!tanja_exit_active) klog_flush();       /* the shell is back: show the log lines that were held */
         kb_raw_mode = 0;          /* keyboard belongs to the shell again */
         tanja_run_atexit();
     }

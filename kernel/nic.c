@@ -334,7 +334,6 @@ static int rtl8139_init(uint8_t b, uint8_t d, uint8_t f, nic_t* out) {
     return 0;
 }
 
-
 /* rtl8168/8169/8111 */
 /* The NIC on most real motherboards and cheap PCI-E cards. Polled,
  * legacy descriptors, no firmware. Covers 8169, 8168, 8111, 8101. */
@@ -470,7 +469,6 @@ static int rtl8169_init(uint8_t b, uint8_t d, uint8_t f, nic_t* out) {
     out->link = r8_link;
     return 0;
 }
-
 
 /* Log every PCI network function so a failed probe still says what the
  * machine actually has. */
@@ -655,7 +653,6 @@ static int ne2k_init(uint8_t b, uint8_t d, uint8_t f, nic_t* out) {
     }
     for (i = 0; i < 6; i++) io_outb(n_io + 0x01 + i, out->mac[i]);   /* PAR */
 
-
     io_outb(n_io + 0x07, N_RX_START);                  /* CURR = first free page */
     io_outb(n_io + N_CR, 0x21);                        /* page 0 again */
     io_outb(n_io + N_RCR, 0x0C);                       /* accept broadcast + multicast */
@@ -761,7 +758,7 @@ static void a_hex(char* out, uint32_t v, int digits) {
     out[digits] = 0;
 }
 
-/* ---- MDIO ---- */
+/* MDIO */
 
 #define AM_BUSY   (1u << 27)
 #define AM_START  (1u << 23)
@@ -799,7 +796,7 @@ static int a_phy_dbg_write(uint16_t addr, uint16_t val) {
     return a_phy_write(0x1E, val);
 }
 
-/* ---- MAC ---- */
+/* MAC */
 
 #define A_IDLE_RXMAC 0x1u
 #define A_IDLE_TXMAC 0x2u
@@ -1016,7 +1013,7 @@ static int ar8132_init(uint8_t b, uint8_t d, uint8_t f, nic_t* out) {
                ((uint32_t)out->mac[4] << 8)  |  (uint32_t)out->mac[5]);
     aw(A_PAR1, ((uint32_t)out->mac[0] << 8) | out->mac[1]);
 
-    /* ---- PHY: power up, reset, start auto-negotiation ---- */
+    /* PHY: power up, reset, start auto-negotiation */
     {
         uint32_t g = ar(A_GPHY);
         const uint32_t EXT_RESET = 1u << 0, IDDQ = 1u << 7, GATE25 = 1u << 5,
@@ -1063,7 +1060,7 @@ static int ar8132_init(uint8_t b, uint8_t d, uint8_t f, nic_t* out) {
         a_phy_read(1, &bmsr);
     }
 
-    /* ---- descriptor rings ---- */
+    /* descriptor rings */
     int i;
     for (i = 0; i < A_N; i++) {
         a_rx[i].addr = (uint64_t)(uint32_t)a_rxbuf[i];
@@ -1103,7 +1100,6 @@ static int ar8132_init(uint8_t b, uint8_t d, uint8_t f, nic_t* out) {
     out->link = a_link;
     return 0;
 }
-
 
 /* virtio-net */
 /* The NIC of KVM/QEMU, Proxmox, most clouds, VirtualBox and UTM. Both the
@@ -1425,7 +1421,6 @@ static int pcnet_init(uint8_t b, uint8_t d, uint8_t f, nic_t* out) {
     return 0;
 }
 static int pcnet_match(uint16_t ven, uint16_t dev) { return ven == 0x1022 && (dev == 0x2000 || dev == 0x2001); }
-
 
 /*
  * Intel 8255x / PRO-100 family (i82557, i82558, i82559, 82801 ICH...).

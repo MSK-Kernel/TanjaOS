@@ -30,15 +30,29 @@ extern int config_deserialize(const uint8_t* buf, uint32_t buf_size);
 // store_lba (computed backward from the end of the disk) must land safely
 // past that image or every autosave silently overwrites GRUB's own files.
 //
-// The boot image is ~7 MiB (tanja-base alone is ~6.8 MiB), so
-// 24576 sectors = 12 MiB leaves ~5 MiB of headroom for it to grow (the
-// Makefile budget, BOOT_IMAGE_BUDGET_MIB, is 10 MiB).
-// This used to be 32768 sectors (16 MiB), which was pure waste: it pushed
-// the minimum disk for persistence to just over 64 MiB, so a round 64 MiB
-// disk - the size people actually pick - died in a kernel panic even
-// though the persistent region itself only needs ~48 MiB. If the image
-// ever grows past 10 MiB the Makefile warns at link time; raise this then.
-#define STORE_FRONT_RESERVE_SECTORS 24576
+// How much that is depends on the image the installer wrote:
+//   - a plain boot image is ~7 MiB (tanja-base alone is ~6.8 MiB), and
+//     24576 sectors = 12 MiB leaves ~5 MiB of headroom for it. That is the
+//     MINIMUM reserve, STORE_FRONT_RESERVE_MIN_SECTORS;
+//   - the installer, however, writes the whole live ISO (GRUB with all its
+//     modules, the kernel, the boot catalog): 16.3 MiB today, which runs
+//     6 MiB PAST a 12 MiB reserve. The file data area starts where the
+//     reserve ends, so a big package (doom is 26 MiB) spilled onto the disk
+//     overwrote the last 4 MiB of /boot/kernel/kernel and the next boot
+//     died. So the reserve is sized from the image actually on the disk
+//     (store_size_front_reserve): its end rounded up to 8 MiB, or - on a disk
+//     too small for that - to 1 MiB. Rounding to coarse steps keeps the
+//     number stable when the image grows a little (boot files written back
+//     into it), because those writes stay below the reserve.
+// The reserve used to be 32768 sectors (16 MiB), which was pure waste: it
+// pushed the minimum disk for persistence to just over 64 MiB, so a round
+// 64 MiB disk died in a kernel panic. That is why it is not simply made bigger.
+#define STORE_FRONT_RESERVE_MIN_SECTORS 24576
+
+static uint32_t store_front_reserve = STORE_FRONT_RESERVE_MIN_SECTORS;
+
+/* unused sectors between the file data area and the Storefile */
+#define STORE_DATA_GUARD_SECTORS 64
 
 static uint32_t store_lba = STORE_FALLBACK_LBA;
 
@@ -89,7 +103,7 @@ static uint32_t bytes_to_sectors(uint32_t bytes) {
 static uint64_t store_min_disk_sectors(void) {
     return (uint64_t)store_capacity_sectors
          + STORE_RESERVED_TAIL_SECTORS
-         + STORE_FRONT_RESERVE_SECTORS;
+         + store_front_reserve;
 }
 
 static uint32_t store_mib_ceil(uint64_t sectors) {
@@ -283,7 +297,7 @@ static void store_wr_sink(void* vctx, const uint8_t* data, uint32_t len)
  * also written into the image on disk:
  *   - new directories and files get new directory records; their data goes to
  *     blocks appended to the image (the image's headroom below the
- *     filesystem's data area, see STORE_FRONT_RESERVE_SECTORS);
+ *     filesystem's data area, see store_front_reserve);
  *   - edited files are rewritten in place when they still fit, else moved to
  *     fresh blocks at the end of the image;
  *   - deleted files and directories lose their directory record.
@@ -394,6 +408,13 @@ static int bs_same(const char* path, const struct iso_node* node, uint32_t len) 
     return 1;
 }
 
+/* New files and folders are only ever added to the image under /boot/. Files
+ * that are already in the image are kept in step wherever they are (deleted,
+ * edited): /boot.catalog, for one, lives at the root. */
+static int bs_under_boot(const char* p) {
+    return p[0] == '/' && p[1] == 'b' && p[2] == 'o' && p[3] == 'o' && p[4] == 't' && p[5] == '/' && p[6];
+}
+
 static void bootsync_file(const char* path) {
     struct iso_node node;
     uint32_t len = fs_get_file_size(path), freeb = 0;
@@ -401,6 +422,7 @@ static void bootsync_file(const char* path) {
 
     exists = (iso_v_lookup(&boot_vol, path, &node) == 0);
     if (exists && (node.is_dir || node.is_link)) return;
+    if (!exists && !bs_under_boot(path)) return;           /* not part of the boot image */
 
     /* A big file arrives in many chunks, and writing it to the image after
        each one would take forever and leave a half-copied file where GRUB
@@ -457,6 +479,7 @@ static void bootsync_walk(const char* dir, int depth) {
             struct iso_node nd;
             if (iso_v_lookup(&boot_vol, path, &nd) != 0) {
                 uint32_t freeb = 0;
+                if (!bs_under_boot(path)) continue;            /* a folder of the OS, not of the image */
                 int rc = iso_v_make_dir(&boot_vol, path, bootsync_limit_blk(), &freeb);
                 if (rc == 0) bs_say("", path, " added to the boot image");
                 else { bs_fail(rc, freeb, 2048, path, "create"); continue; }
@@ -475,6 +498,18 @@ static void bootsync_walk(const char* dir, int depth) {
  * to boot). */
 static int bootsync_protect_warned = 0;
 
+/* things the system cannot start without: say so when one is taken out */
+static int bs_eq(const char* a, const char* b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+
+static void bs_critical(const char* path) {
+    if (bs_eq(path, "/boot/kernel/kernel"))
+        print("[boot] WARNING: the kernel is gone from the boot image, this system will not start again\n");
+    else if (bs_eq(path, "/boot/grub/grub.cfg") || bs_eq(path, "/boot/tanja/tanja.cfg"))
+        print("[boot] WARNING: GRUB's menu configuration is gone, it will drop to a command prompt\n");
+    else if (bs_eq(path, "/boot/grub/i386-pc"))
+        print("[boot] WARNING: GRUB's modules are gone from the boot image, GRUB will not start\n");
+}
+
 static void bootsync_prune(void) {
     char path[160];
     int i, n = ovl_whiteout_count();
@@ -486,8 +521,7 @@ static void bootsync_prune(void) {
         for (k = 0; w[k] && k < sizeof path - 1; k++) path[k] = w[k];
         path[k] = 0;
         if (w[k]) continue;                                 /* too long: skip */
-        if (path[0] != '/' || path[1] != 'b' || path[2] != 'o' || path[3] != 'o' ||
-            path[4] != 't' || path[5] != '/' || path[6] == 0) continue;   /* only /boot/... */
+        if (path[0] != '/' || path[1] == 0) continue;
         if (fs_file_exists(path) || fs_directory_exists(path)) continue;  /* made again since */
         if (iso_v_lookup(&boot_vol, path, &node) != 0) continue;           /* already gone */
         if (path[6] == 'g' && path[7] == 'r' && path[8] == 'u' && path[9] == 'b' && path[10] == 0) {
@@ -504,7 +538,10 @@ static void bootsync_prune(void) {
             }
             continue;
         }
-        if (iso_v_remove_entry(&boot_vol, path) == 0) bs_say("", path, " removed from the boot image");
+        if (iso_v_remove_entry(&boot_vol, path) == 0) {
+            bs_say("", path, " removed from the boot image");
+            bs_critical(path);
+        }
         else bs_say("could not remove ", path, " from the boot image");
     }
 }
@@ -528,7 +565,7 @@ static void store_sync_boot_files(void) {
 
     bootsync_busy = 1;
     if (bootsync_open()) {
-        bootsync_walk("/boot", 0);
+        bootsync_walk("/", 0);
         bootsync_prune();
     }
     bootsync_busy = 0;
@@ -826,6 +863,31 @@ static int store_tail_blank(void) {
     return 1;
 }
 
+/* Size the front reserve from the ISO9660 boot image on this disk, if there is
+ * one: its volume size says where the image ends. */
+static void store_size_front_reserve(uint64_t disk_sectors)
+{
+    static uint8_t pvd[2048];
+    uint64_t end, bare, pref, tail, room;
+
+    store_front_reserve = STORE_FRONT_RESERVE_MIN_SECTORS;
+    if (store_backend_read(64, 4, pvd) != 0) return;               /* ISO block 16 = sector 64 */
+    if (!(pvd[0] == 1 && pvd[1] == 'C' && pvd[2] == 'D' && pvd[3] == '0' &&
+          pvd[4] == '0' && pvd[5] == '1')) return;
+    end = (uint64_t)le32_at(&pvd[80]) * 4u;                        /* image size in sectors */
+    if (end == 0 || end > disk_sectors / 2) return;                /* not believable */
+
+    bare = (end + 2047) / 2048 * 2048;                             /* up to 1 MiB */
+    pref = (end + 16383) / 16384 * 16384;                          /* up to 8 MiB */
+    tail = (uint64_t)store_capacity_sectors + STORE_RESERVED_TAIL_SECTORS +
+           STORE_DATA_GUARD_SECTORS + 32;
+    room = disk_sectors > tail ? disk_sectors - tail : 0;          /* what the front may take */
+    {
+        uint64_t want = pref <= room ? pref : bare;
+        if (want > store_front_reserve) store_front_reserve = (uint32_t)want;
+    }
+}
+
 void store_init(uint32_t mb_magic, uint32_t mb_addr) {
     store_mb_magic = mb_magic;
     store_mb_addr = mb_addr;
@@ -899,6 +961,23 @@ void store_init(uint32_t mb_magic, uint32_t mb_addr) {
     store_disk_sectors = disk_sectors;
     if (backend == BACKEND_ATA) log_slot(store_channel, store_drive);
 
+    /* How much room the boot image at the front of this disk needs */
+    store_size_front_reserve(disk_sectors);
+    if (store_front_reserve != STORE_FRONT_RESERVE_MIN_SECTORS) {
+        char m[96];
+        uint32_t mib = store_front_reserve / 2048, n = 0, k;
+        const char* a = "boot image at the front of the disk is big: file data area starts at ";
+        const char* b = " MiB";
+        char d[12]; int nd = 0;
+        for (k = 0; a[k]; k++) m[n++] = a[k];
+        if (mib == 0) d[nd++] = '0';
+        while (mib > 0) { d[nd++] = (char)('0' + mib % 10); mib /= 10; }
+        while (nd > 0) m[n++] = d[--nd];
+        for (k = 0; b[k]; k++) m[n++] = b[k];
+        m[n] = 0;
+        slog(m);
+    }
+
     /* Booted from this disk (installed system), or from something else? */
     store_disk_boot = removable_dev ? 0 : store_boot_from_this_disk();
 
@@ -945,7 +1024,7 @@ void store_init(uint32_t mb_magic, uint32_t mb_addr) {
     // session (it already finished reading before this runs) but the
     // *next* boot drops to a bare grub> prompt. Refuse to run persistent
     // on a disk that small instead of corrupting it silently.
-    if (store_lba < STORE_FRONT_RESERVE_SECTORS) {
+    if (store_lba < store_front_reserve) {
         if (boot_is_livecd(mb_magic, mb_addr) || !store_disk_boot) {
             store_enabled = 0;
             fs_init();
@@ -956,7 +1035,7 @@ void store_init(uint32_t mb_magic, uint32_t mb_addr) {
         store_panic_disk_too_small();
     }
 
-    /* ---- Load the saved state - and never destroy one we cannot read ----
+    /* Load the saved state - and never destroy one we cannot read
      *
      * Only a disk with NO Storefile (blank, or never used by TanjaOS) may be
      * started fresh and written. If a valid Storefile is there but cannot be
@@ -1082,40 +1161,37 @@ void store_init(uint32_t mb_magic, uint32_t mb_addr) {
  * size is whatever the disk has: a 1 TB disk means 1 TB of files even
  * with 64 MiB of RAM.
  */
-#define STORE_DATA_GUARD_SECTORS 64
 
 int store_data_ready(void) {
     return store_data_ok && backend != BACKEND_NONE;
 }
 
 uint32_t store_data_first_sector(void) {
-    return STORE_FRONT_RESERVE_SECTORS;
+    return store_front_reserve;
 }
 
 uint32_t store_data_sector_count(void) {
     if (!store_data_ready()) return 0;
-    if (store_lba <= STORE_FRONT_RESERVE_SECTORS + STORE_DATA_GUARD_SECTORS)
+    if (store_lba <= store_front_reserve + STORE_DATA_GUARD_SECTORS)
         return 0;
-    return store_lba - STORE_DATA_GUARD_SECTORS - STORE_FRONT_RESERVE_SECTORS;
+    return store_lba - STORE_DATA_GUARD_SECTORS - store_front_reserve;
 }
 
 int store_data_read(uint32_t lba, uint32_t count, void* buf) {
     if (!store_data_ready() || !buf || !count) return -1;
-    if (lba < STORE_FRONT_RESERVE_SECTORS) return -1;
+    if (lba < store_front_reserve) return -1;
     if ((uint64_t)lba + count > (uint64_t)store_lba) return -1;
     return store_backend_read(lba, count, buf);
 }
 
 int store_data_write(uint32_t lba, uint32_t count, const void* buf) {
     if (!store_data_ready() || !buf || !count) return -1;
-    if (lba < STORE_FRONT_RESERVE_SECTORS) return -1;
+    if (lba < store_front_reserve) return -1;
     if ((uint64_t)lba + count > (uint64_t)store_lba) return -1;
     return store_backend_write(lba, count, buf);
 }
 
-
-
-/* ---- reading a Storefile from another disk (fs/tanjafs.c) ---- */
+/* reading a Storefile from another disk (fs/tanjafs.c) */
 
 /* Where this build would put the Storefile on a disk of `disk_sectors`
  * sectors (same arithmetic as store_init). 0 = disk too small. */
@@ -1125,7 +1201,7 @@ uint32_t store_locate_lba(uint64_t disk_sectors) {
     return (uint32_t)(disk_sectors - cap - STORE_RESERVED_TAIL_SECTORS);
 }
 
-uint32_t store_front_reserve_sectors(void) { return STORE_FRONT_RESERVE_SECTORS; }
+uint32_t store_front_reserve_sectors(void) { return store_front_reserve; }
 
 /* first sector of a Storefile: 2 = valid and written by this very build,
  * 1 = valid but another build, 0 = not a Storefile. *payload gets the
