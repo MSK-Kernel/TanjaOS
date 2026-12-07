@@ -186,9 +186,49 @@ static int install_repo_trees(const char* name) {
     return installed;
 }
 
-/* Package removal is file-granular: never delete directories. This keeps
-   shared system paths such as /usr/include and /lib intact even when the
-   last file currently inside them belongs to the package being removed. */
+/* Package removal is file-granular: never delete a directory that a package
+   installed into.  A package may own files inside shared system paths such as
+   /usr/include and /lib, but it never owns those paths themselves, so removing
+   the last header tcc put in /usr/include must leave /usr/include in place. */
+
+/* Directories a package may install into but must never remove. */
+static int protected_dir(const char* path) {
+    static const char* roots[] = {
+        "/", "/usr", "/usr/bin", "/usr/include", "/usr/lib", "/usr/share",
+        "/usr/local", "/lib", "/etc", "/boot", "/var", "/var/pkg",
+        "/home", "/root", "/dev", "/mnt", "/tmp"
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof(roots) / sizeof(roots[0])); i++)
+        if (strcmp(path, roots[i]) == 0) return 1;
+    return 0;
+}
+
+/* Copy the directory part of a path ("/usr/include/sys/stat.h" -> "/usr/include/sys"). */
+static void parent_of(const char* path, char* out, int cap) {
+    int n = strlen(path), i, cut = 0;
+    for (i = 0; i < n; i++) if (path[i] == '/') cut = i;
+    if (cut == 0) { out[0] = '/'; out[1] = 0; return; }
+    if (cut > cap - 1) cut = cap - 1;
+    for (i = 0; i < cut; i++) out[i] = path[i];
+    out[cut] = 0;
+}
+
+/* A subdirectory the package created (for example /usr/include/sys) goes away
+   with the package once it is empty, and so does its parent if that is empty
+   too.  The walk stops at the shared roots above, which is what keeps
+   /usr/include, /usr/bin and /lib alive. */
+static void prune_up(const char* dir, int depth) {
+    static char listing[512];
+    char up[256];
+    uint32_t sz = sizeof(listing) - 1;
+
+    if (depth > 16 || !dir[0] || protected_dir(dir)) return;
+    parent_of(dir, up, sizeof(up));
+    if (!fs_directory_exists(dir)) { prune_up(up, depth + 1); return; }
+    if (fs_list_directory(dir, listing, &sz) != 0 || sz != 0) return;
+    if (fs_delete_directory(dir) == 0) prune_up(up, depth + 1);
+}
 
 static int payload_owned_by_other(const char* path, const char* current_manifest) {
     static char listing[16384];
@@ -228,11 +268,14 @@ static int payload_owned_by_other(const char* path, const char* current_manifest
     return 0;
 }
 
+#define MAX_DIRS 24
 static int remove_payload_manifest(const char* manifest) {
     static char contents[32768];
+    static char dirs[MAX_DIRS][256];
     uint32_t size = sizeof(contents) - 1;
     uint32_t pos = 0;
     int removed = 0;
+    int dir_count = 0;
     uint32_t actual = fs_get_file_size(manifest);
     if (actual >= sizeof(contents)) {
         print("pkg: manifest too large; refusing partial payload removal\n");
@@ -253,15 +296,30 @@ static int remove_payload_manifest(const char* manifest) {
         if (!(strncmp(path, "/lib/", 5) == 0 || strncmp(path, "/usr/", 5) == 0 ||
               strncmp(path, "/etc/", 5) == 0 || strncmp(path, "/boot/", 6) == 0)) continue;
         if (payload_owned_by_other(path, manifest)) continue;
+        /* A manifest entry is a file. If a package ever lists a directory
+           (or a path that is now one), leave it alone: directories are never
+           part of what pkg removes. */
+        if (fs_directory_exists(path)) continue;
         if (fs_file_exists(path)) {
             /* revert, not delete: a payload file that replaced a file on the
                boot ISO must bring the original back, not hide it */
             if (fs_revert_file(path) == 0) {
                 removed++;
+                if (dir_count < MAX_DIRS) {
+                    parent_of(path, dirs[dir_count], sizeof(dirs[0]));
+                    dir_count++;
+                }
             } else {
                 printf("pkg: warning: could not remove %s\n", path);
             }
         }
+    }
+    /* clean up directories the package created, deepest first, never the
+       shared roots (see protected_dir) */
+    {
+        int i;
+        for (i = 0; i < dir_count; i++)
+            prune_up(dirs[i], 0);
     }
     return removed;
 }

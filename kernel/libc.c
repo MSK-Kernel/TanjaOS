@@ -176,11 +176,27 @@ void* realloc(void* p, size_t n) {
     if (b->magic != MALLOC_MAGIC) { print("realloc: invalid pointer\n"); return 0; }
     uint32_t have = b->size - sizeof(mblock_t);
     if (have >= n) return p;
-    if (b->next && b->next->free_ &&
-        b->size + b->next->size >= malloc_round(n)) {
-        b->size += b->next->size;
-        b->next = b->next->next;
+
+    /* grow into the next block, but split it: absorbing the whole free
+     * neighbour used to swallow the rest of the arena on the first small
+     * growth (one realloc ate all 16 MB and every later malloc failed) */
+    uint32_t need = malloc_round(n);
+    if (b->next && b->next->free_ && b->size + b->next->size >= need) {
+        mblock_t* nb = b->next;
+        uint32_t total = b->size + nb->size;
+        b->size = need;
+        b->next = nb->next;
         if (b->next) b->next->prev = b;
+        if (total - need >= sizeof(mblock_t) + MALLOC_ALIGN) {
+            mblock_t* rest = (mblock_t*)((uint8_t*)b + need);
+            rest->magic = MALLOC_MAGIC;
+            rest->size = total - need;
+            rest->next = b->next;
+            rest->prev = b;
+            rest->free_ = 1;
+            if (rest->next) rest->next->prev = rest;
+            b->next = rest;
+        }
         return p;
     }
     void* np = malloc(n);
