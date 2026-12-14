@@ -2528,6 +2528,69 @@ void shell() {
     }
 }
 
+/* The login step of /init: banner, prompt, then start in the user's home
+ * directory.  A login always starts there (root's is /root, everyone else's
+ * /home/<name>): the filesystem persists cwd for storage, but cwd is
+ * shell-session state and must not leak from a previous login or reboot. */
+static void init_login(void) {
+    print("The TanjaOS Project\n\n");
+    login_prompt();
+    fs_cur_uid = 0;                    /* home must exist / be reachable */
+    if (fs_change_directory(cur_home) != 0)
+        fs_change_directory("/");
+    fs_cur_uid = cur_uid;
+}
+
+/* /init lists what to run after the one-time setup, one command per line:
+ *     login      the login prompt
+ *     shell      the shell
+ *     <other>    run like a typed command, e.g. nanox
+ * Blank lines and lines starting with # are ignored.  Without a /init the
+ * default is "login" then "shell".  When the last command was `shell` and the
+ * user logged out, init starts over from the top (back to the login prompt);
+ * any other ending leaves the machine idle, so "login" alone hangs after the
+ * login. */
+#define INIT_MAX 1024
+
+static void run_init(void) {
+    static char script[INIT_MAX + 1];
+
+    for (;;) {
+        uint32_t n = 0;
+        char* p;
+        int last_was_shell = 0;
+
+        fs_cur_uid = 0;                /* /init is read as root, whoever logged out */
+        if (fs_read_file_prefix("/init", script, INIT_MAX + 1, &n) != 0 || n == 0) {
+            const char* dflt = "login\nshell\n";
+            for (n = 0; dflt[n]; n++) script[n] = dflt[n];
+        }
+        script[n] = 0;
+
+        for (p = script; *p; ) {
+            char* line = p;
+            char* e;
+
+            while (*p && *p != '\n') p++;
+            if (*p) *p++ = 0;
+            while (*line == ' ' || *line == '\t') line++;
+            for (e = line + strlen(line); e > line && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'); e--) e[-1] = 0;
+            if (!line[0] || line[0] == '#') continue;
+
+            last_was_shell = 0;
+            if (streq(line, "login")) {
+                init_login();
+            } else if (streq(line, "shell")) {
+                shell();
+                last_was_shell = 1;
+            } else {
+                execute_command(line);
+            }
+        }
+        if (!last_was_shell) return;
+    }
+}
+
 void kernel_panic_storage(const char *reason) {
     clear_screen();
     con_color = VGA_COLOR;   /* panic text is kernel log text: white */
@@ -2843,24 +2906,11 @@ void kernel_main(uint32_t mb_magic, uint32_t mb_addr)
     }
     users_ensure_homes();
 
-    boot_log("Starting shell");
+    boot_log("Starting init");
     print("\n");
 
-    while (1)
-    {
-        print("The TanjaOS Project\n\n");
+    run_init();
 
-        login_prompt();
-
-        /* A login always starts in the user's home directory (root's
- * is /root, everyone else's /home/<name>). The filesystem
- * persists cwd for storage, but cwd is a shell-session state
- * and should not leak from a previous login/reboot. */
-        fs_cur_uid = 0;                    /* home must exist / be reachable */
-        if (fs_change_directory(cur_home) != 0)
-            fs_change_directory("/");
-        fs_cur_uid = cur_uid;
-
-        shell();
-    }
+    /* init has nothing left to run: stay up (network, timers) but idle */
+    for (;;) asm volatile("sti; hlt");
 }
