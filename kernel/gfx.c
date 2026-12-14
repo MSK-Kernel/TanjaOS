@@ -36,7 +36,7 @@ static struct {
     int identity;                         /* 32 bpp laid out exactly as 0x00RRGGBB */
 } G;
 
-/* ---- pixels ---- */
+/* pixels */
 
 uint32_t gfx_pixel(uint32_t rgb)
 {
@@ -117,7 +117,7 @@ void gfx_blit(const uint32_t* src, int src_pitch, int dx, int dy, int w, int h)
     }
 }
 
-/* ---- text ---- */
+/* text */
 
 struct font {
     int w, h;
@@ -176,7 +176,7 @@ void gfx_draw_text(int x, int y, const char* s, uint32_t fg, uint32_t bg)
     for (; *s; s++, x += GLYPH_W) draw_glyph(&fonts[0], x, y, (uint8_t)*s, pf, has_bg, pb, 1);
 }
 
-/* ---- the text console ---- */
+/* the text console */
 
 static uint16_t shadow[COLS * ROWS];      /* what the console has written */
 static uint16_t drawn[COLS * ROWS];       /* what is on the screen (0xFFFF = unknown) */
@@ -288,7 +288,7 @@ void gfx_console_idle(void)
     }
 }
 
-/* ---- start-up ---- */
+/* start-up */
 
 /* sane colour fields? (position/size pairs for red, green, blue) */
 static int ci_valid(const uint8_t* c, uint32_t bpp)

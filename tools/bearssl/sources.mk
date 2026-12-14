@@ -1,4 +1,4 @@
-# Upstream BearSSL library file list (from its own Makefile)
+# Upstream BearSSL library file list
 BR_SRC = tools/bearssl/src/codec/ccopy.c \
   tools/bearssl/src/codec/dec16be.c \
   tools/bearssl/src/codec/dec16le.c \

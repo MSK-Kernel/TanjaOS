@@ -38,7 +38,7 @@ void gfx_draw_text(int x, int y, const char* s, uint32_t fg, uint32_t bg);
 void gfx_console_enable(int on);
 int  gfx_console_active(void);
 
-/* ---- used by the kernel itself ---- */
+/* used by the kernel itself */
 int       gfx_init(uint32_t mb_magic, uint32_t mb_addr);
 uint16_t* gfx_console_shadow(void);                      /* 80x25 text cells the console writes into */
 void      gfx_console_set_cursor(int cell, int visible, uint8_t fg_attr);

@@ -31,14 +31,33 @@ static int wait_read(void) {                  /* output buffer full: a byte is w
     return 0;
 }
 
-/* a command to the mouse itself (through the controller); 1 = it acknowledged */
+/* throw away whatever the controller is holding (stale key releases, the late
+ * ACK of an earlier command, mouse packets still streaming in) */
+static void flush_output(void) {
+    int n;
+    for (n = 0; n < 64 && (inb(0x64) & 1); n++) inb(0x60);
+}
+
+/* a command to the mouse itself (through the controller); 1 = it acknowledged.
+ * Reads until a real ACK (0xFA) shows up: while the mouse is streaming, the first
+ * byte in the buffer is usually a packet byte, and taking that for the answer
+ * leaves the real ACK behind to corrupt the next controller command. */
 static int mouse_cmd(uint8_t c) {
+    uint32_t t;
+    flush_output();
     if (wait_write()) return 0;
     outb(0x64, 0xD4);
     if (wait_write()) return 0;
     outb(0x60, c);
-    if (wait_read()) return 0;
-    return inb(0x60) == 0xFA;
+    t = get_uptime_ms();
+    while (get_uptime_ms() - t <= 100) {
+        if (inb(0x64) & 1) {
+            uint8_t r = inb(0x60);
+            if (r == 0xFA) return 1;
+            if (r == 0xFE) return 0;        /* resend request: give up */
+        }
+    }
+    return 0;
 }
 
 void mouse_set_bounds(int w, int h) {
@@ -64,6 +83,7 @@ int mouse_enable(int on)
         if (enabled) {
             __asm__ volatile ("pushf; pop %0; cli" : "=r"(fl));
             mouse_cmd(0xF5);                            /* stop reporting */
+            flush_output();
             if (fl & 0x200) __asm__ volatile ("sti");
         }
         enabled = 0;
@@ -72,16 +92,20 @@ int mouse_enable(int on)
     if (enabled) return 1;
 
     __asm__ volatile ("pushf; pop %0; cli" : "=r"(fl));
+    flush_output();                                     /* a stale byte would be read as the config */
     if (wait_write() == 0) outb(0x64, 0xA8);            /* enable the auxiliary port */
+    if (wait_write() == 0) outb(0x64, 0xAE);            /* make sure the keyboard port is on */
+    flush_output();
     if (wait_write() == 0) outb(0x64, 0x20);            /* read the controller configuration */
     cfg = wait_read() == 0 ? inb(0x60) : 0x47;
-    cfg &= (uint8_t)~0x20;                              /* aux clock on */
+    cfg &= (uint8_t)~0x30;                              /* keyboard + aux clocks on */
     cfg &= (uint8_t)~0x02;                              /* no aux interrupt: we poll */
     if (wait_write() == 0) outb(0x64, 0x60);
     if (wait_write() == 0) outb(0x60, cfg);
     ok = mouse_cmd(0xF6);                               /* defaults */
     if (ok) ok = mouse_cmd(0xF4);                       /* start reporting */
     if (fl & 0x200) __asm__ volatile ("sti");
+    flush_output();
     pkt_n = 0;
     enabled = ok;
     return ok;

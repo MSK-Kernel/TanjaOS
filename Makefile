@@ -11,12 +11,6 @@ KERNEL_OBJ = kernel/kernel.o kernel/multiboot2.o kernel/game.o kernel/ata.o kern
 # Doom is a separately installable ELF32 package, never a kernel built-in.
 BIN_SRC = $(filter-out bin/doom.c,$(wildcard bin/*.c))
 BIN_OUT = $(BIN_SRC:bin/%.c=home/bin/%.o)
-TCC_HDRS = $(wildcard tools/tcc/std-include/*.h tools/tcc/std-include/sys/*.h)
-TCC_BUILD_SCRIPT ?= build-tcc.sh
-TCC_SRC = tools/tcc/build-tcc.sh tools/tcc/build-tcc-arm64.sh tools/tcc/tanja-libc.c tools/tcc/tanja-libc.h \
-          tools/tcc/tanja-tcc-main.c tools/tcc/install-headers.sh $(TCC_HDRS) \
-          $(wildcard tools/tcc/tinycc/*.c) $(wildcard tools/tcc/tinycc/*.h) \
-          $(wildcard tools/tcc/tanja-libc-include/*.h)
 HOME_OBJ = home_tar.o
 
 
@@ -29,8 +23,7 @@ BUILD_TS := $(shell date +%s)
 
 # Video mode the Multiboot header asks GRUB for. Default: 1024x768x32 linear
 # graphics (see arch/x86/boot/boot.asm). `make GFX=text` builds a kernel that
-# requests no video mode, so GRUB keeps its text console. A built kernel can be
-# switched the same way without rebuilding: tools/gfxmode.py.
+# requests no video mode, so GRUB keeps its text console.
 GFX_W = $(word 1,$(subst x, ,$(GFX)))
 GFX_H = $(word 2,$(subst x, ,$(GFX)))
 GFX_D = $(word 3,$(subst x, ,$(GFX)))
@@ -75,16 +68,6 @@ HDRS = $(filter-out include/build_id.h,$(wildcard include/*.h))
 home/bin/%.o: bin/%.c $(HDRS) | home/bin
 	@echo "[CC] bin/$*.c (ELF32)"
 	$(CC) $(BIN_CFLAGS) -c $< -o $@
-
-tools/tcc/tcc.o: $(TCC_SRC)
-	@if [ -f tools/tcc/tinycc/tcc.c ]; then \
-		echo "[TCC] building TinyCC (freestanding i386 object)"; \
-		(cd tools/tcc && ./$(TCC_BUILD_SCRIPT)); \
-		(cd tools/tcc && ./install-headers.sh); \
-	else \
-		echo "[TCC] tinycc source tree not present; using bundled tools/tcc/tcc.o"; \
-		test -f tools/tcc/tcc.o; \
-	fi
 
 home.tar: Makefile $(shell find home -type f -o -type d 2>/dev/null | grep -v '^home/bin/') $(BIN_OUT) $(wildcard home/bin/*)
 	@rm -f home/bin/doom.o home/bin/tcc.o
@@ -182,7 +165,7 @@ arch/x86/boot/tanja-base: arch/x86/boot/boot.o arch/x86/idt_asm.o $(KERNEL_OBJ) 
 
 
 clean:
-	rm -rf kernel/*.o fs/*.o tools/tcc/build
+	rm -rf kernel/*.o fs/*.o
 	rm -rf arch/x86/boot/*.o arch/x86/boot/tanja-base arch/x86/boot/boot.flags
 	rm -rf arch/x86/*.o home.tar home_tar.o *.o
 	rm -f home/bin/*.o

@@ -105,9 +105,9 @@ compile time by the wrapper's symbol check (see above).
 
 3. Building
 
-Use 'make' to compile the kernel and standard bin/ commands. TinyCC source/build
-files remain under tools/tcc, and Doom source remains under ports/doom; neither
-is embedded as /bin/tcc.o or /bin/doom.o by default. Once compiling is finished, a bootable OS
+Use 'make' to compile the kernel and standard bin/ commands. TinyCC, Doom and
+Nano-X are separate packages (see the pkg_tcc and pkg_doom repositories); none of
+them is embedded as /bin/tcc.o or /bin/doom.o by default. Once compiling is finished, a bootable OS
 image 'tanja-base' will be located at arch/x86/boot, boot it with:
 
     qemu-system-i386 -m 64 -kernel arch/x86/boot/tanja-base
@@ -219,14 +219,7 @@ show up under a framebuffer.
 Change the default with MB_GFX_W/H/D in boot.asm, or on the command line:
 'make GFX=1280x800x32' assembles the header with that mode, 'make GFX=text'
 builds a kernel whose header asks for no video mode at all, so GRUB keeps its
-text console. A built kernel can be switched the same way, no rebuild:
-
-    python3 tools/gfxmode.py arch/x86/boot/tanja-base                # print the request
-    python3 tools/gfxmode.py arch/x86/boot/tanja-base 1280x800x32    # ask for that mode
-    python3 tools/gfxmode.py arch/x86/boot/tanja-base text           # no video: text mode
-
-It rewrites the header in place (flags, checksum, mode_type, width, height,
-depth), so it only lasts until the next build.
+text console.
 
 ## Virtual File System (VFS)
 

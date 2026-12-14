@@ -764,10 +764,19 @@ static int ansi_feed(char c) {
     return 1;
 }
 
+/* When non-NULL, every console character (after UTF-8 and ANSI decoding) goes
+ * here instead of the screen.  A windowed program (the nanox Terminal) sets it
+ * around execute_command() to capture a command's output. */
+void (*tanja_out_hook)(char c);
+
 static void putc_draw(char c, uint16_t color) {
     serial_put(c);
     if (ansi_feed(c))
         return;                       /* escape sequence, not text */
+    if (tanja_out_hook) {
+        tanja_out_hook(c);
+        return;
+    }
     if (ansi_color_on)
         color = ansi_attr();
     if (c == '\n') {
@@ -1099,7 +1108,7 @@ int read_line_eof = 0;
  * typed (and edited) instead of the real text */
 static int rl_mask = 0;
 
-/* ---- kernel log lines ----
+/* kernel log lines
  *
  * A log line normally prints where the cursor is. Lines that arrive on their
  * own (the network code noticing a plugged-in cable while the shell waits for

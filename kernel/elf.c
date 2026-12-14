@@ -162,6 +162,7 @@ extern void tanja_run_atexit(void);
 extern int tanja_exit_jmp[5];
 extern int tanja_exit_active;
 extern int kb_raw_mode;   /* raw-keyboard program mode; cleared on exit */
+extern void (*tanja_out_hook)(char c);   /* console output capture, see kernel.c */
 extern int tanja_exit_code;
 
 
@@ -354,6 +355,7 @@ static const struct tanja_export tanja_exports[] = {
     { "fs_get_owner", (void*)fs_get_owner },
     { "fs_cur_uid", (void*)&fs_cur_uid },
     { "fs_errno", (void*)&fs_errno },
+    { "tanja_out_hook", (void*)&tanja_out_hook },
     { "kb_raw_mode", (void*)&kb_raw_mode },
     { "parse_path", (void*)parse_path },
     { "find_in_directory", (void*)find_in_directory },

@@ -49,7 +49,6 @@ void exit(int code) {
         {
             extern int lx_unwind_reason;
             lx_unwind_reason = 3;
-            print("[dbg] kernel-libc exit called\n");
         }
         __builtin_longjmp(tanja_exit_jmp, 1);
     }
