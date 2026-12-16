@@ -12,20 +12,52 @@ extern int linux_run(const uint8_t* image, uint32_t size,
 /* Depth 0 must hold the largest Linux ELF binaries (>= 4 MiB per the
  * project requirement). Nested execs (a script running a script, an
  * applet spawning another applet) are always small, so depths 1..3
- * get compact 1 MiB buffers - this keeps 4 execution levels without
- * reserving 4 x 4 MiB = 16 MiB of BSS. */
-#define EXEC_BUFFER_TOP   (4u * 1024u * 1024 + 1)
-#define EXEC_BUFFER_NEST  (1u * 1024u * 1024 + 1)
-
-/* exec_file re-enters itself: a script line can run a /bin applet,
- * which is itself loaded by exec_file, and scripts can call other
- * scripts. One shared buffer would make the nested call wipe the
- * script text the outer call is still iterating, so each nesting
- * level gets its own buffer (kernel BSS is plentiful; store.c alone
- * reserves 20MB). */
+ * get compact buffers: 4 execution levels without 4 x 4 MiB.
+ *
+ * exec_file re-enters itself: a script line can run a /bin applet, which is
+ * itself loaded by exec_file, and scripts can call other scripts. One shared
+ * buffer would make the nested call wipe the script text the outer call is
+ * still iterating, so each nesting level gets its own buffer.
+ *
+ * The buffers used to be static arrays (8 MiB of BSS), which on a 32 MiB
+ * machine left almost nothing for programs.  They are now taken from the
+ * boot allocator in exec_alloc_buffers(), sized from the RAM that is free:
+ * the full 4 MiB / 1 MiB on a machine with 64 MiB or more free, smaller
+ * below that (a file too big for its buffer is refused with a message, and
+ * files that can be used in place never go through a buffer at all). */
+#define EXEC_BUFFER_TOP_MAX   (4u * 1024u * 1024u)
+#define EXEC_BUFFER_NEST_MAX  (1u * 1024u * 1024u)
 #define EXEC_MAX_DEPTH 4
-static uint8_t exec_buffers[EXEC_MAX_DEPTH][EXEC_BUFFER_NEST];
-static uint8_t exec_buffer_top[EXEC_BUFFER_TOP];
+extern void* kernel_boot_alloc(uint32_t bytes);
+
+static uint8_t* exec_buf_top;
+static uint32_t exec_top_cap;
+static uint8_t* exec_bufs[EXEC_MAX_DEPTH - 1];
+static uint32_t exec_nest_cap;
+
+static uint32_t exec_pick(uint32_t want, uint32_t lo, uint32_t hi)
+{
+    if (want < lo) want = lo;
+    if (want > hi) want = hi;
+    return want & ~0xFFFu;
+}
+
+void exec_alloc_buffers(uint32_t free_bytes)
+{
+    uint32_t top = exec_pick(free_bytes / 16, 256u * 1024u, EXEC_BUFFER_TOP_MAX);
+    uint32_t nest = exec_pick(free_bytes / 64, 128u * 1024u, EXEC_BUFFER_NEST_MAX);
+    int i;
+
+    while (top >= 64u * 1024u && !(exec_buf_top = (uint8_t*)kernel_boot_alloc(top + 1))) top /= 2;
+    exec_top_cap = exec_buf_top ? top + 1 : 0;
+
+    for (i = 0; i < EXEC_MAX_DEPTH - 1; i++) {
+        uint32_t n = nest;
+        while (n >= 32u * 1024u && !(exec_bufs[i] = (uint8_t*)kernel_boot_alloc(n + 1))) n /= 2;
+        if (!exec_bufs[i]) break;
+        if (i == 0 || n + 1 < exec_nest_cap) exec_nest_cap = n + 1;
+    }
+}
 static int exec_depth = 0;
 
 /* last path component, for "<name>: exec format error" style messages */
@@ -163,6 +195,14 @@ static int exec_file_at(const char* path, const char* args,
     return 0;
 }
 
+/* Ctrl+Alt+F3 jumps out of a running program straight to init, past the
+ * exec_depth-- that follows elf_run: nothing is running any more, so start
+ * counting from zero again. */
+void exec_reset(void)
+{
+    exec_depth = 0;
+}
+
 int exec_file(const char* path, const char* args)
 {
     int r;
@@ -171,8 +211,9 @@ int exec_file(const char* path, const char* args)
         return -1;
     }
     uint8_t* buf; uint32_t cap;
-    if (exec_depth == 0) { buf = exec_buffer_top;   cap = sizeof exec_buffer_top; }
-    else                 { buf = exec_buffers[exec_depth - 1]; cap = sizeof exec_buffers[0]; }
+    if (exec_depth == 0) { buf = exec_buf_top;   cap = exec_top_cap; }
+    else                 { buf = exec_bufs[exec_depth - 1]; cap = exec_nest_cap; }
+    if (!buf) { print("exec: no memory for the program buffer\n"); return -1; }
     exec_depth++;
     r = exec_file_at(path, args, buf, cap);
     exec_depth--;

@@ -253,7 +253,7 @@ void lx_log_dump(void)
  * of BSS). Two concurrent writable files, 2 MiB each. Read-only fds
  * do not copy at all: data points straight into the fs file pool. */
 #define LX_WRITE_SLOTS      2
-#define LX_WRITE_SLOT_BYTES (2u * 1024u * 1024)
+#define LX_WRITE_SLOT_BYTES (2u * 1024u * 1024)    /* largest size; smaller on small-RAM machines */
 #define LX_DIR_LIST_BYTES   (64u * 1024)
 #define ENOSPC_L   28
 
@@ -274,7 +274,25 @@ typedef struct {
 } linux_fd_t;
 
 static linux_fd_t lfd[LINUX_MAX_FD];
-static uint8_t lx_write_scratch[LX_WRITE_SLOTS][LX_WRITE_SLOT_BYTES];
+/* staging memory for writable fds, taken from the boot allocator (it used to
+ * be 4 MiB of BSS, which small-RAM machines cannot spare) */
+static uint8_t* lx_write_scratch[LX_WRITE_SLOTS];
+static uint32_t lx_slot_bytes;
+extern void* kernel_boot_alloc(uint32_t bytes);
+
+void linux_alloc_scratch(uint32_t free_bytes)
+{
+    uint32_t n = free_bytes / 32;
+    int i;
+    if (n > LX_WRITE_SLOT_BYTES) n = LX_WRITE_SLOT_BYTES;
+    if (n < 64u * 1024u) n = 64u * 1024u;
+    n &= ~0xFFFu;
+    for (i = 0; i < LX_WRITE_SLOTS; i++) {
+        uint32_t k = n;
+        while (k >= 32u * 1024u && !(lx_write_scratch[i] = (uint8_t*)kernel_boot_alloc(k))) k /= 2;
+        if (lx_write_scratch[i] && (lx_slot_bytes == 0 || k < lx_slot_bytes)) lx_slot_bytes = k;
+    }
+}
 static uint8_t lx_write_slot_used[LX_WRITE_SLOTS];
 static char    lx_dir_list[LX_DIR_LIST_BYTES];
 
@@ -436,10 +454,10 @@ static uint32_t sys_open(const char* path, uint32_t flags)
  * a small-RAM machine cannot afford an inline copy per fd). */
     if (f->writable) {
         int s = slot_claim();
-        if (s < 0) { f->used = 0; return (uint32_t)-ENOMEM_L; }
+        if (s < 0 || !lx_write_scratch[s]) { if (s >= 0) slot_release(s); f->used = 0; return (uint32_t)-ENOMEM_L; }
         f->slot = s;
         f->data = (char*)lx_write_scratch[s];
-        f->cap  = LX_WRITE_SLOT_BYTES;
+        f->cap  = lx_slot_bytes;
     }
 
     if (fs_directory_exists(path)) {

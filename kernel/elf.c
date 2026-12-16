@@ -163,6 +163,8 @@ extern int tanja_exit_jmp[5];
 extern int tanja_exit_active;
 extern int kb_raw_mode;   /* raw-keyboard program mode; cleared on exit */
 extern void (*tanja_out_hook)(char c);   /* console output capture, see kernel.c */
+extern void tanja_hotkey_feed(uint8_t sc);   /* Ctrl+Alt+F3 tracker, see kernel.c */
+extern void tanja_vt_unwind(void);           /* keep unwinding after Ctrl+Alt+F3 */
 extern int tanja_exit_code;
 
 
@@ -356,6 +358,7 @@ static const struct tanja_export tanja_exports[] = {
     { "fs_cur_uid", (void*)&fs_cur_uid },
     { "fs_errno", (void*)&fs_errno },
     { "tanja_out_hook", (void*)&tanja_out_hook },
+    { "tanja_hotkey_feed", (void*)&tanja_hotkey_feed },
     { "kb_raw_mode", (void*)&kb_raw_mode },
     { "parse_path", (void*)parse_path },
     { "find_in_directory", (void*)find_in_directory },
@@ -901,5 +904,6 @@ int elf_run(const uint8_t* image, uint32_t size, const char* path, const char* a
  * (all persistent state lives in the filesystem), so nested
  * program loads can reuse the same region. */
     program_brk = save_brk;
+    tanja_vt_unwind();            /* Ctrl+Alt+F3 pending: unwind the next program out, or jump to init */
     return 0;
 }

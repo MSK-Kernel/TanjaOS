@@ -8,9 +8,9 @@
 #define CTRL(c) ((c) & 0x1F)
 /* vi's text cap is deliberately decoupled from MAX_FILE_SIZE: the
  * file limit was raised to 4 MiB for Linux binaries, and vi's undo
- * rings scale with MAX_TEXT (UNDO_DEPTH snapshots x 2 rings), which
- * would cost ~48 MiB of BSS. A 512 KiB editing buffer keeps vi
- * loadable on small-RAM machines (about 7 MiB of BSS). */
+ * snapshots would cost ~48 MiB of BSS if they were fixed arrays. They are
+ * allocated at the size of the text instead, so vi needs about 1 MiB of BSS
+ * (the 512 KiB editing buffer and the 512 KiB save buffer). */
 #define VI_TEXT_MAX  (512u * 1024u + 1)
 #define MAX_TEXT     VI_TEXT_MAX
 
@@ -325,43 +325,58 @@ static void clamp_marks(void)
     for (i = 0; i < 27; i++) if (marks[i] > eb.len) marks[i] = eb.len;
 }
 
+/* Undo snapshots are allocated at the size of the text they hold.  They used
+ * to be 12 fixed arrays of the full 512 KiB buffer (6 MiB of BSS), which kept
+ * vi from loading at all on machines with little RAM.  When memory runs out a
+ * change simply cannot be undone; vi keeps working. */
 #define UNDO_DEPTH 6
-typedef struct { int len; int pos; int scroll; char data[MAX_TEXT]; } Snap;
+typedef struct { int len; int pos; int scroll; char* data; } Snap;
 static Snap undo_ring[UNDO_DEPTH], redo_ring[UNDO_DEPTH];
 static int undo_cnt = 0, undo_head = 0;
 static int redo_cnt = 0, redo_head = 0;
 
+extern void* malloc(unsigned int n);
+extern void free(void* p);
+
+/* store the current text in a ring slot (replacing what the slot held) */
+static void snap_save(Snap *s)
+{
+    char *p = (char *)malloc((unsigned int)eb.len + 1);
+    if (s->data) free(s->data);
+    s->data = p;                          /* NULL when out of memory */
+    s->len = eb.len; s->pos = g_pos; s->scroll = g_scroll;
+    if (p) flatten(p);
+}
+
 static void push_undo(void)
 {
-    Snap *s = &undo_ring[undo_head];
-    flatten(s->data);
-    s->len = eb.len; s->pos = g_pos; s->scroll = g_scroll;
+    snap_save(&undo_ring[undo_head]);
     undo_head = (undo_head + 1) % UNDO_DEPTH;
     if (undo_cnt < UNDO_DEPTH) undo_cnt++;
     redo_cnt = 0;                         /* a new change kills redo */
     redo_head = 0;
 }
-static void snap_restore(Snap *s)
+static int snap_restore(Snap *s)
 {
     int i;
+    if (!s->data) { vi_msg = "Out of memory: that change cannot be undone"; return 0; }
     eb.len = s->len;
     for (i = 0; i < s->len; i++) eb.data[i] = s->data[i];
     eb.gap_start = s->len; eb.gap_end = MAX_TEXT - 1;
     eb.data[eb.gap_end] = 0;
     g_pos = s->pos; g_scroll = s->scroll;
     if (g_pos > eb.len) g_pos = eb.len;
+    return 1;
 }
 static int do_undo(void)
 {
     if (undo_cnt == 0) { vi_msg = "Already at oldest change"; return 0; }
-    { Snap *r = &redo_ring[redo_head];
-      flatten(r->data);
-      r->len = eb.len; r->pos = g_pos; r->scroll = g_scroll;
+    { snap_save(&redo_ring[redo_head]);
       redo_head = (redo_head + 1) % UNDO_DEPTH;
       if (redo_cnt < UNDO_DEPTH) redo_cnt++; }
     undo_head = (undo_head + UNDO_DEPTH - 1) % UNDO_DEPTH;
     undo_cnt--;
-    snap_restore(&undo_ring[undo_head]);
+    if (!snap_restore(&undo_ring[undo_head])) return 0;
     clamp_marks();
     g_modified = 1;
     vi_msg = "undo";
@@ -370,14 +385,12 @@ static int do_undo(void)
 static int do_redo(void)
 {
     if (redo_cnt == 0) { vi_msg = "Nothing to redo"; return 0; }
-    { Snap *s = &undo_ring[undo_head];
-      flatten(s->data);
-      s->len = eb.len; s->pos = g_pos; s->scroll = g_scroll;
+    { snap_save(&undo_ring[undo_head]);
       undo_head = (undo_head + 1) % UNDO_DEPTH;
       if (undo_cnt < UNDO_DEPTH) undo_cnt++; }
     redo_head = (redo_head + UNDO_DEPTH - 1) % UNDO_DEPTH;
     redo_cnt--;
-    snap_restore(&redo_ring[redo_head]);
+    if (!snap_restore(&redo_ring[redo_head])) return 0;
     clamp_marks();
     g_modified = 1;
     vi_msg = "redo";

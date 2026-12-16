@@ -230,7 +230,8 @@ After the one-time setup the kernel runs /init, one command per line, in order
     shell
 
 'login' is the login prompt, 'shell' is the shell, and any other line runs like a
-typed command. Blank lines and lines starting with # are ignored. Examples:
+typed command, with its arguments (before login they run as root). Blank lines
+and lines starting with # are ignored. Examples:
 
     login
     (nothing else: after logging in the machine just idles)
@@ -240,9 +241,26 @@ typed command. Blank lines and lines starting with # are ignored. Examples:
     (after logging in you get the Nano-X desktop)
 
 When the last command is 'shell' and you log out, init starts over at the login
-prompt. Any other ending leaves the machine idle. Without a /init the default is
-'login' then 'shell'. /init is a normal file: it is seeded from home/ and edits
-to it persist.
+prompt. Any other ending leaves the machine idle. An empty /init also just idles.
+Without a /init the kernel panics ("panic: due to: Couldn't find /init", the
+screen is not cleared first). /init is a normal file: it is seeded from home/ and
+edits to it persist.
+
+Ctrl+Alt+F3 (built into the kernel) works from anywhere: the shell prompt, a
+running program such as nanox, DOOM or vi, even an idle machine. The running
+program is ended, the screen goes back to the text console, and you get the
+login prompt and then the shell, whatever /init says. Logging out of that shell
+starts /init over from the top. Programs that read the keyboard controller
+themselves (nanox, DOOM) pass every keyboard byte to tanja_hotkey_feed().
+
+## Low-RAM machines
+
+The kernel image is about 6.7 MiB on disk and about 11 MiB in memory. The exec
+buffers (up to 4 MiB for the top level, 1 MiB per nested level) and the Linux
+write-staging slots are taken from the boot allocator and sized from the RAM
+that is free, so a 32 MiB machine keeps room for programs while a machine with
+64 MiB or more free gets the full sizes. vi keeps its undo snapshots in memory
+sized to the text, and runs out of undo history rather than out of memory.
 
 ## Virtual File System (VFS)
 

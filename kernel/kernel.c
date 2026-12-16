@@ -568,6 +568,7 @@ static int ctrlc_poll(void);
 void print(const char* s);
 extern int tanja_exit_jmp[5];
 extern int tanja_exit_active;
+extern volatile int tanja_vt_request;   /* Ctrl+Alt+F3 pending, see hk_feed() */
 int kb_raw_mode;
 /* Linux programs that bring their own line editor (busybox ash, vim...)
  * switch the terminal to no-echo via TCSETS. While that is set the
@@ -588,7 +589,7 @@ void timer_handler()
  * prompt continues. Terminal output matches bash: just ^C.
  * It is shell/runtime output, not a kernel log line, so it
  * uses the console's default light grey. */
-        print("^C\n");
+        if (!tanja_vt_request) print("^C\n");
         asm volatile ("sti");
         __builtin_longjmp((void**)tanja_exit_jmp, 1);
     }
@@ -985,6 +986,62 @@ static int kb_ring_pop(uint8_t* out) {
     return 1;
 }
 
+/* Ctrl+Alt+F3 goes to a fresh login, then the shell, from anywhere: the shell
+ * prompt, a running program (nanox, DOOM, vi), a nested program, or an idle
+ * machine.  Every scancode that is read from the keyboard controller goes
+ * through hk_feed(), the kernel's own readers directly and programs that read
+ * the controller themselves through the exported tanja_hotkey_feed().  A
+ * running program is unwound like exit() (elf_run restores the console,
+ * mouse and keyboard mode, then keeps unwinding outward through nested
+ * programs); with nothing running the jump goes straight to run_init(). */
+volatile int tanja_vt_request;
+static void* vt_jmp[5];
+static int vt_armed;
+static int hk_ctrl, hk_alt, hk_f3_down;
+
+static int hk_feed(uint8_t sc) {
+    switch (sc) {
+    case 0x1D: hk_ctrl = 1; break;
+    case 0x9D: hk_ctrl = 0; break;
+    case 0x38: hk_alt = 1; break;
+    case 0xB8: hk_alt = 0; break;
+    case 0xBD: hk_f3_down = 0; break;
+    case 0x3D:
+        if (hk_ctrl && hk_alt && !hk_f3_down) { hk_f3_down = 1; return 1; }
+        break;
+    }
+    return 0;
+}
+
+static void vt_jump(void) {
+    if (!vt_armed) { tanja_vt_request = 0; return; }
+    asm volatile ("sti");
+    __builtin_longjmp(vt_jmp, 1);
+}
+
+static void vt_trigger(void) {
+    tanja_vt_request = 1;
+    if (tanja_exit_active) {
+        asm volatile ("sti");
+        __builtin_longjmp((void**)tanja_exit_jmp, 1);
+    }
+    vt_jump();
+}
+
+void tanja_hotkey_feed(uint8_t sc) {
+    if (hk_feed(sc)) vt_trigger();
+}
+
+/* called by elf_run after a program has been cleaned up: keep unwinding */
+void tanja_vt_unwind(void) {
+    if (!tanja_vt_request) return;
+    if (tanja_exit_active) {
+        asm volatile ("sti");
+        __builtin_longjmp((void**)tanja_exit_jmp, 1);
+    }
+    vt_jump();
+}
+
 /* Consume waiting scancodes, keeping the shift/ctrl/caps state that
  * get_key also maintains exactly in sync, and buffering everything
  * else for get_key. Returns 1 when Ctrl+C is seen. */
@@ -995,6 +1052,7 @@ static int ctrlc_poll(void) {
         if (!(st & 1)) break;
         sc = inb(0x60);
         if (st & 0x20) { mouse_feed(sc); continue; }       /* from the mouse, not the keyboard */
+        if (hk_feed(sc)) { tanja_vt_request = 1; got_cc = 1; continue; }
         switch (sc) {
         case 0x2A: case 0x36: shift = 1; break;
         case 0xAA: case 0xB6: shift = 0; break;
@@ -1028,6 +1086,7 @@ static uint8_t next_scancode(void) {
         }
         sc = inb(0x60);
         if (st & 0x20) { mouse_feed(sc); continue; }        /* a mouse byte, not a key */
+        if (hk_feed(sc)) vt_trigger();
         return sc;
     }
 }
@@ -1121,6 +1180,8 @@ static int rl_mask = 0;
  *     with the time stamp of when it really happened.
  * Everything a program logs by itself is still printed at once. */
 static int rl_active = 0, rl_start = 0, rl_len = 0, rl_pos = 0;
+static int rl_shell_prompt;   /* the line being read is the shell's command line */
+static int rl_interrupted;    /* a log line was printed under that prompt: Enter or Ctrl+C brings it back */
 
 #define KLOG_MAX 32
 struct klog { uint32_t t; uint16_t color; uint8_t stamped; char text[180]; };
@@ -1213,8 +1274,16 @@ void klog_emit(const char* text, int stamped, uint16_t color)
             klog_count++;
             return;
         }
-        if (rl_active && read_line_echo) {               /* the user is typing a command */
-            klog_show_over_prompt(&e);
+        if (rl_active && read_line_echo) {               /* the user is at a prompt */
+            if (rl_shell_prompt) {
+                /* just print the line under the prompt; the prompt is not
+                 * redrawn, Enter or Ctrl+C asks for a new one */
+                if (cursor % VGA_WIDTH) console_putc('\n');
+                klog_print_entry(&e);
+                rl_interrupted = 1;
+                return;
+            }
+            klog_show_over_prompt(&e);                   /* login prompt: keep it below the log */
             return;
         }
         if (cursor % VGA_WIDTH) console_putc('\n');      /* never in the middle of a line */
@@ -1262,12 +1331,26 @@ void read_line(char* buffer, int max_len) {
     rl_len = 0;
     rl_start = cursor;
     rl_active = 1;
+    rl_interrupted = 0;
 
     read_line_eof = 0;
 
     while (1) {
 
         int key = get_key();
+
+        if (rl_interrupted) {
+            /* a log line was printed under the prompt: the only keys that
+             * mean something now are Enter and Ctrl+C, both give a fresh prompt */
+            if (key == '\n' || key == KEY_ENTER || key == 3) {
+                if (key == 3) { console_putc('^'); console_putc('C'); console_putc('\n'); }
+                line[0] = 0;
+                rl_len = 0;
+                rl_interrupted = 0;
+                break;
+            }
+            continue;
+        }
 
         if (key == '\n' || key == KEY_ENTER) {
             console_putc('\n');
@@ -2515,7 +2598,10 @@ void shell() {
         /* root uses #, all other users use $. */
         if (cur_uid == 0) print("# ");
         else print("$ ");
-        read_line(buf, 4096); clean(buf);
+        rl_shell_prompt = 1;
+        read_line(buf, 4096);
+        rl_shell_prompt = 0;
+        clean(buf);
         {
             int bl = strlen(buf);
             if (bl > 0 && buf[bl - 1] == 4) {
@@ -2552,47 +2638,93 @@ static void init_login(void) {
  * login. */
 #define INIT_MAX 1024
 
-static void run_init(void) {
+/* Without /init the kernel has nothing to start.  The screen is left as it is
+ * (the boot log stays readable), and the reason is the first and the last line. */
+static void panic_no_init(void) {
+    con_color = VGA_COLOR;
+    print("panic: due to: Couldn't find /init\n");
+    print("/init lists what to run after setup, one command per line.\n");
+    print("panic: due to: Couldn't find /init\n");
+    for (;;) asm volatile("cli; hlt");
+}
+
+/* run /init once: returns 1 when it ended with a logged-out `shell` (start
+ * over), 0 when there is nothing left to run (idle) */
+static int init_pass(void) {
     static char script[INIT_MAX + 1];
+    uint32_t n = 0;
+    char* p;
+    int last_was_shell = 0;
 
+    fs_cur_uid = 0;                    /* /init is read as root, whoever logged out */
+    if (fs_read_file_prefix("/init", script, INIT_MAX + 1, &n) != 0)
+        panic_no_init();
+    script[n] = 0;
+
+    for (p = script; *p; ) {
+        char* line = p;
+        char* e;
+
+        while (*p && *p != '\n') p++;
+        if (*p) *p++ = 0;
+        while (*line == ' ' || *line == '\t') line++;
+        for (e = line + strlen(line); e > line && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'); e--) e[-1] = 0;
+        if (!line[0] || line[0] == '#') continue;
+
+        last_was_shell = 0;
+        if (streq(line, "login")) {
+            init_login();
+        } else if (streq(line, "shell")) {
+            shell();
+            last_was_shell = 1;
+        } else {
+            execute_command(line);
+        }
+    }
+    return last_was_shell;
+}
+
+/* back at the top level after Ctrl+Alt+F3: nothing of the old session runs */
+extern void exec_reset(void);
+
+static void vt_reset_state(void) {
+    exec_reset();
+    tanja_vt_request = 0;
+    tanja_out_hook = 0;
+    tanja_exit_active = 0;
+    kb_raw_mode = 0;
+    shift = 0; ctrl = 0;
+    hk_ctrl = hk_alt = 0;
+    kb_head = kb_tail = 0;
+    rl_mask = 0;
+    read_line_echo = 1;
+    read_line_eof = 0;
+    shell_exit_flag = 0;
+    while (inb(0x64) & 1) { uint8_t b = inb(0x60); (void)b; }
+    if (!gfx_console_active()) gfx_console_enable(1);
+    clear_screen();
+}
+
+static void run_init(void) {
     for (;;) {
-        uint32_t n = 0;
-        char* p;
-        int last_was_shell = 0;
-
-        fs_cur_uid = 0;                /* /init is read as root, whoever logged out */
-        if (fs_read_file_prefix("/init", script, INIT_MAX + 1, &n) != 0 || n == 0) {
-            const char* dflt = "login\nshell\n";
-            for (n = 0; dflt[n]; n++) script[n] = dflt[n];
+        vt_armed = 1;
+        if (__builtin_setjmp(vt_jmp)) {
+            /* Ctrl+Alt+F3: a fresh login, then the shell; when that shell
+             * logs out init starts over from the top */
+            vt_reset_state();
+            init_login();
+            shell();
+            continue;
         }
-        script[n] = 0;
+        if (init_pass()) continue;
 
-        for (p = script; *p; ) {
-            char* line = p;
-            char* e;
-
-            while (*p && *p != '\n') p++;
-            if (*p) *p++ = 0;
-            while (*line == ' ' || *line == '\t') line++;
-            for (e = line + strlen(line); e > line && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'); e--) e[-1] = 0;
-            if (!line[0] || line[0] == '#') continue;
-
-            last_was_shell = 0;
-            if (streq(line, "login")) {
-                init_login();
-            } else if (streq(line, "shell")) {
-                shell();
-                last_was_shell = 1;
-            } else {
-                execute_command(line);
-            }
-        }
-        if (!last_was_shell) return;
+        /* nothing left to run: stay up (network, timers) but idle; still
+         * reading the keyboard so Ctrl+Alt+F3 works */
+        for (;;) (void)next_scancode();
     }
 }
 
 void kernel_panic_storage(const char *reason) {
-    clear_screen();
     con_color = VGA_COLOR;   /* panic text is kernel log text: white */
     print("panic: due to: Disk size too small for functional TanjaOS environment\n");
     if (reason) {
@@ -2613,7 +2745,6 @@ static void kernel_panic_no_bin(void) {
         extern uint32_t kernel_boot_mem_free(void);
         extern uint32_t fs_pool_bytes(void);
         if (fs_pool_bytes() < (4u * 1024u * 1024u)) {
-            clear_screen();
             con_color = VGA_COLOR;
             print("panic: due to: not enough RAM to build the TanjaOS filesystem\n");
             print("This machine reports ");
@@ -2630,7 +2761,6 @@ static void kernel_panic_no_bin(void) {
     /* This is intentionally a hard boot failure, not a recovery path.
  * If /bin has been removed or emptied, TanjaOS refuses to start
  * another shell and leaves the panic message on screen. */
-    clear_screen();
     con_color = VGA_COLOR;
     print("panic: due to: TanjaOS cannot boot because /bin is missing or empty\n");
     print("The command binaries are required for userspace.\n");
@@ -2714,6 +2844,16 @@ static void boot_size_pools(uint32_t ram_top, uint32_t ram_total_mib) {
     extern void malloc_set_arena(void* base, uint32_t bytes);
 
     boot_ram_top_bytes = ram_top;
+
+    /* the exec and Linux staging buffers come out of the free RAM first, sized
+     * from it (they used to be 12 MiB of BSS whatever the machine had) */
+    {
+        extern void exec_alloc_buffers(uint32_t free_bytes);
+        extern void linux_alloc_scratch(uint32_t free_bytes);
+        uint32_t free0 = kernel_boot_mem_free();
+        exec_alloc_buffers(free0);
+        linux_alloc_scratch(free0);
+    }
 
     uint32_t free_bytes = kernel_boot_mem_free();
     /* keep a little slack below the top of RAM */
@@ -2909,8 +3049,5 @@ void kernel_main(uint32_t mb_magic, uint32_t mb_addr)
     boot_log("Starting init");
     print("\n");
 
-    run_init();
-
-    /* init has nothing left to run: stay up (network, timers) but idle */
-    for (;;) asm volatile("sti; hlt");
+    run_init();                        /* never returns */
 }

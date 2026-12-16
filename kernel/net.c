@@ -490,19 +490,26 @@ static void net_poll_inner(void) {
 static void log_cfg(const char* how);
 static void net_log_dev(int idx, const char* msg);
 static int cur_nic;
+static int adhcp_state;
+static void adhcp_start(void);
+static void adhcp_step(void);
 
 void net_poll(void) {
     if (!nic_ok) return;
     net_poll_inner();
+    if (adhcp_state) {
+        klog_async_begin();      /* the result is logged on its own, not because of a command */
+        adhcp_step();
+        klog_async_end();
+    }
     uint32_t now = get_uptime_ms();
     if (now - last_link_check >= 1000) {
         last_link_check = now;
-        klog_async_begin();      /* what gets logged below happens on its own, not because of a command */
+        klog_async_begin();
         int l = nic.link();
         if (l && !last_link && !cfg.ip && !in_dhcp) {       /* cable plugged in later */
             last_link = l;
-            if (net_dhcp() == 0) log_cfg("DHCP");
-            else net_log_dev(cur_nic, "cable plugged in, but DHCP got no answer");
+            adhcp_start();       /* does not wait: the machine stays usable meanwhile */
         }
         last_link = l;
         klog_async_end();
@@ -567,6 +574,7 @@ int net_dhcp(void) {
     uint32_t xid, yi = 0, srv = 0, mask = 0, gw = 0, dns = 0;
     int attempt, rc = -1;
     if (!nic_ok) return -1;
+    adhcp_state = 0;             /* a blocking request replaces a background one */
     in_dhcp = 1;
     cfg.ip = 0; cfg.mask = 0; cfg.gw = 0; cfg.dns = 0;
     memset(arp_tab, 0, sizeof(arp_tab));
@@ -606,6 +614,86 @@ int net_dhcp(void) {
     us.port = 0; us.ready = 0;
     in_dhcp = 0;
     return rc;
+}
+
+/* DHCP without waiting
+ *
+ * net_dhcp() sits in a loop for up to 12 seconds when nobody answers, and the
+ * whole machine (keyboard included) waits with it.  When a cable is plugged
+ * in while the system is running, the same exchange is stepped from
+ * net_poll() instead: DISCOVER goes out, and every later poll checks whether
+ * the OFFER / ACK arrived or its two seconds ran out.  Three tries, like the
+ * blocking version. */
+static uint32_t adhcp_xid, adhcp_t0, adhcp_offer, adhcp_osrv;
+static int adhcp_attempt;
+
+static void adhcp_send_discover(void) {
+    uint8_t pkt[320];
+    int n = dhcp_build(pkt, adhcp_xid, 1, 0, 0);
+    udp_send(0xFFFFFFFFu, 68, 67, pkt, n);
+    adhcp_t0 = get_uptime_ms();
+    adhcp_state = 1;
+}
+
+static void adhcp_start(void) {
+    if (!nic_ok || in_dhcp) return;
+    in_dhcp = 1;
+    cfg.ip = 0; cfg.mask = 0; cfg.gw = 0; cfg.dns = 0;
+    memset(arp_tab, 0, sizeof(arp_tab));
+    adhcp_xid = get_uptime_ms() ^ ((nic.mac[4] << 8) | nic.mac[5]) ^ 0x54414E4Au;
+    us.port = 68; us.ready = 0;
+    adhcp_attempt = 0;
+    adhcp_send_discover();
+}
+
+static void adhcp_finish(int ok) {
+    us.port = 0; us.ready = 0;
+    in_dhcp = 0;
+    adhcp_state = 0;
+    if (ok) log_cfg("DHCP");
+    else net_log_dev(cur_nic, "cable plugged in, but DHCP got no answer");
+}
+
+static void adhcp_retry(void) {
+    if (++adhcp_attempt >= 3) { adhcp_finish(0); return; }
+    adhcp_send_discover();
+}
+
+static void adhcp_step(void) {
+    uint32_t yi = 0, srv = 0, mask = 0, gw = 0, dns = 0;
+    int timed_out = (int)(get_uptime_ms() - adhcp_t0) >= 2000;
+
+    if (adhcp_state == 1) {                                   /* waiting for the OFFER */
+        if (us.ready) {
+            int t = dhcp_parse(us.buf, us.len, adhcp_xid, &yi, &srv, &mask, &gw, &dns);
+            us.ready = 0;
+            if (t == 2) {
+                uint8_t pkt[320];
+                int n;
+                adhcp_offer = yi; adhcp_osrv = srv;
+                n = dhcp_build(pkt, adhcp_xid, 3, adhcp_offer, adhcp_osrv);
+                udp_send(0xFFFFFFFFu, 68, 67, pkt, n);
+                adhcp_t0 = get_uptime_ms();
+                adhcp_state = 2;
+                return;
+            }
+        }
+        if (timed_out) adhcp_retry();
+    } else if (adhcp_state == 2) {                            /* waiting for the ACK */
+        if (us.ready) {
+            int t = dhcp_parse(us.buf, us.len, adhcp_xid, &yi, &srv, &mask, &gw, &dns);
+            us.ready = 0;
+            if (t == 5) {
+                cfg.ip = yi ? yi : adhcp_offer;
+                cfg.mask = mask ? mask : 0xFFFFFF00u;
+                cfg.gw = gw; cfg.dns = dns;
+                adhcp_finish(1);
+                return;
+            }
+            if (t == 6) { adhcp_retry(); return; }            /* NAK: start over */
+        }
+        if (timed_out) adhcp_retry();
+    }
 }
 
 /* DNS */
