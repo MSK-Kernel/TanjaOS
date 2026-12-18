@@ -479,11 +479,19 @@ void timer_init()
     outb(0x40, (divisor >> 8) & 0xFF);
 }
 
+extern void (*tanja_idle_hook)(void);
+
 void timer_delay_ms(uint32_t ms)
 {
     uint32_t start = get_uptime_ms();
+    uint32_t last = start;
     while (get_uptime_ms() - start < ms) {
         asm volatile("hlt"); // sleep until the next interrupt (IRQ0 wakes us every ~1ms)
+        /* a windowed program waiting here (sleep, ping) keeps its desktop alive */
+        if (tanja_idle_hook && get_uptime_ms() - last >= 30) {
+            last = get_uptime_ms();
+            tanja_idle_hook();
+        }
     }
 }
 
@@ -2686,9 +2694,11 @@ static int init_pass(void) {
 
 /* back at the top level after Ctrl+Alt+F3: nothing of the old session runs */
 extern void exec_reset(void);
+extern void (*tanja_idle_hook)(void);
 
 static void vt_reset_state(void) {
     exec_reset();
+    tanja_idle_hook = 0;
     tanja_vt_request = 0;
     tanja_out_hook = 0;
     tanja_exit_active = 0;

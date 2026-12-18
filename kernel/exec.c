@@ -198,6 +198,11 @@ static int exec_file_at(const char* path, const char* args,
 /* Ctrl+Alt+F3 jumps out of a running program straight to init, past the
  * exec_depth-- that follows elf_run: nothing is running any more, so start
  * counting from zero again. */
+int exec_get_depth(void)
+{
+    return exec_depth;
+}
+
 void exec_reset(void)
 {
     exec_depth = 0;

@@ -475,7 +475,18 @@ static int last_link;
 static uint32_t last_link_check;
 static int in_dhcp;
 
+/* A windowed program that must stay alive while the network code waits (the
+ * nanox Terminal during `pkg install`) sets this.  It is called at most every
+ * 30 ms from every wait loop, so the desktop keeps drawing, the pointer moves,
+ * and Ctrl+Alt+F3 still reaches the kernel. */
+void (*tanja_idle_hook)(void);
+static uint32_t idle_hook_last;
+
 static void net_poll_inner(void) {
+    if (tanja_idle_hook) {
+        uint32_t t = get_uptime_ms();
+        if (t - idle_hook_last >= 30) { idle_hook_last = t; tanja_idle_hook(); }
+    }
     int n, budget = 32;
     if (!nic_ok) return;
     while (budget-- && (n = nic.recv(rxf, sizeof(rxf))) > 0) {

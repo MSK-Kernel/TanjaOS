@@ -164,6 +164,8 @@ extern int tanja_exit_active;
 extern int kb_raw_mode;   /* raw-keyboard program mode; cleared on exit */
 extern void (*tanja_out_hook)(char c);   /* console output capture, see kernel.c */
 extern void tanja_hotkey_feed(uint8_t sc);   /* Ctrl+Alt+F3 tracker, see kernel.c */
+extern void (*tanja_idle_hook)(void);        /* called from network wait loops, see net.c */
+extern int exec_get_depth(void);             /* nesting level of exec_file, see exec.c */
 extern void tanja_vt_unwind(void);           /* keep unwinding after Ctrl+Alt+F3 */
 extern int tanja_exit_code;
 
@@ -359,6 +361,8 @@ static const struct tanja_export tanja_exports[] = {
     { "fs_errno", (void*)&fs_errno },
     { "tanja_out_hook", (void*)&tanja_out_hook },
     { "tanja_hotkey_feed", (void*)&tanja_hotkey_feed },
+    { "tanja_idle_hook", (void*)&tanja_idle_hook },
+    { "exec_get_depth", (void*)&exec_get_depth },
     { "kb_raw_mode", (void*)&kb_raw_mode },
     { "parse_path", (void*)parse_path },
     { "find_in_directory", (void*)find_in_directory },
@@ -891,6 +895,10 @@ int elf_run(const uint8_t* image, uint32_t size, const char* path, const char* a
         con_color = save_color;
         memcpy(tanja_exit_jmp, save_jmp, sizeof save_jmp);
         tanja_exit_active = save_active;
+        if (!tanja_exit_active) {           /* the outermost program is gone: its hooks must not outlive it */
+            tanja_out_hook = 0;
+            tanja_idle_hook = 0;
+        }
         /* Restore the shell's screen before flushing the log, so lines held
  * during the program land on a visible console. */
         if (gfx_console_active() != save_con) gfx_console_enable(save_con);

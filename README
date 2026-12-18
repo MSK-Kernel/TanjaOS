@@ -253,6 +253,13 @@ login prompt and then the shell, whatever /init says. Logging out of that shell
 starts /init over from the top. Programs that read the keyboard controller
 themselves (nanox, DOOM) pass every keyboard byte to tanja_hotkey_feed().
 
+A windowed program that runs commands (the nanox Terminal) can set
+tanja_idle_hook: the network wait loops and timer_delay_ms() call it every
+30 ms, so the desktop stays alive during a long command such as pkg install
+(output is drawn as it arrives, the pointer moves, Ctrl+Alt+F3 still works).
+The kernel clears tanja_out_hook and tanja_idle_hook when the outermost program
+exits, however it exits.
+
 ## Low-RAM machines
 
 The kernel image is about 6.7 MiB on disk and about 11 MiB in memory. The exec
