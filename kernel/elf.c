@@ -164,6 +164,7 @@ extern int tanja_exit_active;
 extern int kb_raw_mode;   /* raw-keyboard program mode; cleared on exit */
 extern void (*tanja_out_hook)(char c);   /* console output capture, see kernel.c */
 extern void tanja_hotkey_feed(uint8_t sc);   /* Ctrl+Alt+F3 tracker, see kernel.c */
+extern int tanja_atexit(void (*func)(void)); /* cleanup that survives a forced unwind, see libc.c */
 extern void (*tanja_idle_hook)(void);        /* called from network wait loops, see net.c */
 extern int exec_get_depth(void);             /* nesting level of exec_file, see exec.c */
 extern void tanja_vt_unwind(void);           /* keep unwinding after Ctrl+Alt+F3 */
@@ -361,6 +362,7 @@ static const struct tanja_export tanja_exports[] = {
     { "fs_errno", (void*)&fs_errno },
     { "tanja_out_hook", (void*)&tanja_out_hook },
     { "tanja_hotkey_feed", (void*)&tanja_hotkey_feed },
+    { "tanja_atexit", (void*)&tanja_atexit },
     { "tanja_idle_hook", (void*)&tanja_idle_hook },
     { "exec_get_depth", (void*)&exec_get_depth },
     { "kb_raw_mode", (void*)&kb_raw_mode },

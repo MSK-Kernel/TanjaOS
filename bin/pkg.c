@@ -394,7 +394,7 @@ static void do_install(const char* name) {
             return;
         }
         if (fs_file_exists(manifest)) fs_delete_file(manifest);
-        printf("pkg: package '%s' not found\n");
+        printf("pkg: package '%s' not found in %s\n", name, repo);
         return;
     }
     if (st != 200) { printf("pkg: server answered HTTP %d\n", st); if (fs_file_exists(bin)) fs_delete_file(bin); return; }

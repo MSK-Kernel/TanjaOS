@@ -260,6 +260,11 @@ tanja_idle_hook: the network wait loops and timer_delay_ms() call it every
 The kernel clears tanja_out_hook and tanja_idle_hook when the outermost program
 exits, however it exits.
 
+A program that has to give something back when it ends, however it ends (DOOM
+switching the video mode back), registers a handler with tanja_atexit(). It is the
+same list as atexit(), under a name a program with its own libc cannot shadow,
+and it runs when Ctrl+Alt+F3 or Ctrl+C unwinds the program too.
+
 ## Low-RAM machines
 
 The kernel image is about 6.7 MiB on disk and about 11 MiB in memory. The exec

@@ -38,6 +38,14 @@ int atexit(void (*func)(void)) {
 
 /* called by elf_run after the program body finishes (normal return
  * or exit()); runs handlers LIFO and clears the list */
+/* Same list as atexit(), under a name a program cannot shadow: a program that
+ * carries its own libc (DOOM) defines atexit() itself, so its handlers would
+ * never reach the kernel.  The kernel runs these however the program ends,
+ * including when Ctrl+Alt+F3 unwinds it. */
+int tanja_atexit(void (*func)(void)) {
+    return atexit(func);
+}
+
 void tanja_run_atexit(void) {
     while (atexit_count > 0)
         atexit_funcs[--atexit_count]();
