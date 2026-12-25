@@ -2644,7 +2644,7 @@ static void init_login(void) {
  * user logged out, init starts over from the top (back to the login prompt);
  * any other ending leaves the machine idle, so "login" alone hangs after the
  * login. */
-#define INIT_MAX 1024
+#define INIT_MAX 16384
 
 /* Without /init the kernel has nothing to start.  The screen is left as it is
  * (the boot log stays readable), and the reason is the first and the last line. */
@@ -2653,6 +2653,19 @@ static void panic_no_init(void) {
     print("panic: due to: Couldn't find /init\n");
     print("/init lists what to run after setup, one command per line.\n");
     print("panic: due to: Couldn't find /init\n");
+    for (;;) asm volatile("cli; hlt");
+}
+
+/* The disk this system was started from has lost its boot catalog
+ * (/boot.catalog, the one its El Torito boot record points at): it is no
+ * longer a bootable disk, so the kernel does not carry on. */
+extern int store_boot_catalog_destroyed(void);
+
+static void panic_no_boot_catalog(void) {
+    con_color = VGA_COLOR;
+    print("panic: due to: Couldn't find /boot.catalog\n");
+    print("The boot catalog of this disk was removed.\nWrite the install image to the disk again to repair it.\n");
+    print("panic: due to: Couldn't find /boot.catalog\n");
     for (;;) asm volatile("cli; hlt");
 }
 
@@ -3003,6 +3016,8 @@ void kernel_main(uint32_t mb_magic, uint32_t mb_addr)
 
     boot_log("Initializing filesystem");
     store_init(mb_magic, mb_addr);
+    if (store_boot_catalog_destroyed())
+        panic_no_boot_catalog();
     {
         extern void fs_ensure_dev(void);
         fs_ensure_dev();

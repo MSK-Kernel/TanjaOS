@@ -963,6 +963,45 @@ int iso_v_remove_entry(struct iso_vol* v, const char* path)
     return 0;
 }
 
+/* El Torito: the Boot Record Volume Descriptor (block 17) names the boot
+ * catalog, the file /boot.catalog.  Returns 1 when the catalog it points at is
+ * intact, 0 when the pointer is there but the catalog is gone (wiped), -1 when
+ * the image has no El Torito record at all.  *lba_out gets the catalog block. */
+int iso_v_eltorito_state(struct iso_vol* v, uint32_t* lba_out)
+{
+    static uint8_t b[BLK];
+    static const char sig[] = "EL TORITO SPECIFICATION";
+    uint32_t lba, i;
+
+    if (!v || !v->active || !v->dev) return -1;
+    V = v;
+    if (read_raw(17, 1, b) != 0) return -1;
+    if (b[0] != 0 || b[1] != 'C' || b[2] != 'D' || b[3] != '0' || b[4] != '0' || b[5] != '1' || b[6] != 1)
+        return -1;
+    for (i = 0; sig[i]; i++)
+        if (b[7 + i] != (uint8_t)sig[i]) return -1;
+    lba = le32(&b[71]);
+    if (lba_out) *lba_out = lba;
+    if (read_raw(lba, 1, b) != 0) return -1;        /* cannot tell: never treat an I/O error as "destroyed" */
+    return (b[0] == 0x01 && b[30] == 0x55 && b[31] == 0xAA) ? 1 : 0;
+}
+
+/* Overwrite whole blocks with zeros: the data of a file that is taken out of
+ * the boot image for good (the boot catalog). */
+int iso_v_wipe_blocks(struct iso_vol* v, uint32_t lba, uint32_t bytes)
+{
+    static uint8_t zero[BLK];
+    uint32_t blocks = (bytes + BLK - 1) / BLK, i;
+
+    if (!v || !v->active || !v->dev || !v->dev->write) return -1;
+    for (i = 0; i < BLK; i++) zero[i] = 0;
+    for (i = 0; i < blocks; i++)
+        if (v->dev->write(v->dev, (uint64_t)(lba + i) * SECT_PER_BLK, SECT_PER_BLK, zero) != 0)
+            return -1;
+    bc_flush();
+    return 0;
+}
+
 int iso_v_lookup(struct iso_vol* v, const char* path, struct iso_node* out) {
     V = v; return iso_lookup_impl(path, out);
 }
@@ -988,6 +1027,7 @@ int iso_dir_is_empty(const char* path) { return iso_v_dir_is_empty(&iso_primary,
 int iso_read_range(const struct iso_node* n, uint32_t offset, void* buf, uint32_t cap, uint32_t* got) {
     return iso_v_read_range(&iso_primary, n, offset, buf, cap, got);
 }
+int iso_boot_catalog_state(void) { return iso_v_eltorito_state(&iso_primary, 0); }
 int iso_available(void) { return iso_primary.active; }
 const char* iso_device_name(void) { return iso_primary.active && iso_primary.dev ? iso_primary.dev->name : ""; }
 const char* iso_volume_label(void) { return iso_primary.active ? iso_primary.label : ""; }

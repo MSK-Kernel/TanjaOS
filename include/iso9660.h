@@ -93,5 +93,8 @@ int iso_v_make_dir(struct iso_vol* v, const char* path, uint32_t limit_blk, uint
 /* Remove a file or directory by deleting its directory record (the data blocks
  * are left unreferenced). 0 = ok. */
 int iso_v_remove_entry(struct iso_vol* v, const char* path);
+int iso_v_eltorito_state(struct iso_vol* v, uint32_t* lba_out);   /* 1 intact, 0 destroyed, -1 no El Torito record */
+int iso_v_wipe_blocks(struct iso_vol* v, uint32_t lba, uint32_t bytes);
+int iso_boot_catalog_state(void);                                  /* the same for the boot volume */
 
 #endif

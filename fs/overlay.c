@@ -560,7 +560,7 @@ static int o_delete_dir_impl(void* sb, const char* p) {
     fs_errno = 0;
     if (!p || !p[0] || seq(p, "/")) return -1;
     if (!o_dir_exists(0, p)) return -1;
-    if (!o_dir_is_empty(0, p)) return -2;
+    if (!o_dir_is_empty(0, p)) return -4;      /* not empty: rmdir says so, it is not a permission problem */
     if (!parent_writable(p)) return -2;
     if (u_dir(p)) {
         int rc = U->delete_dir(0, p);
@@ -642,14 +642,27 @@ static int o_append_file(void* sb, const char* p, const char* data, uint32_t len
     if (rc == 0) boot_changed(p);
     return rc;
 }
+/* A deleted file of the boot image (/boot.catalog, which is not under /boot)
+ * is gone from the overlay afterwards, so whether it belonged to the image has
+ * to be looked at before the delete. */
 static int o_delete_file(void* sb, const char* p) {
+    struct iso_node n;
+    int was_image = ovl_active && p && l_stat(p, &n) == 0;
     int rc = o_delete_file_impl(sb, p);
-    if (rc == 0) boot_changed(p);
+    if (rc == 0) {
+        if (was_image) store_sync_boot();
+        else boot_changed(p);
+    }
     return rc;
 }
 static int o_delete_dir(void* sb, const char* p) {
+    struct iso_node n;
+    int was_image = ovl_active && p && l_stat(p, &n) == 0;
     int rc = o_delete_dir_impl(sb, p);
-    if (rc == 0) boot_changed(p);
+    if (rc == 0) {
+        if (was_image) store_sync_boot();
+        else boot_changed(p);
+    }
     return rc;
 }
 

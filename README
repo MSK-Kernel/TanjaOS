@@ -195,7 +195,7 @@ drivers:
 
     menuentry "TanjaOS" {
       insmod all_video
-      multiboot /boot/kernel/kernel live
+      multiboot /boot/kernel/kernel
       boot
     }
 
@@ -221,6 +221,36 @@ Change the default with MB_GFX_W/H/D in boot.asm, or on the command line:
 builds a kernel whose header asks for no video mode at all, so GRUB keeps its
 text console.
 
+## Persistence, boot arguments, and /boot
+
+TanjaOS takes no boot arguments: whatever GRUB passes on the kernel line is
+ignored. What it does is decided from where it was started.
+
+  - Started from a disk (an installed system, also on a USB stick or an SD card):
+    files persist. The Storefile area at the end of the disk is loaded at boot and
+    saved on every change. If the disk holds a Storefile that cannot be used (it
+    was written by another TanjaOS build, which is what happens when you install
+    over an older install, or it is damaged), it is discarded and the system starts
+    fresh. The one case that stays in RAM is a disk that cannot be read at all.
+  - Started from anything else (CD/DVD, another stick, ...): a live session. It runs
+    from RAM and no disk is ever written.
+
+/boot is the boot image at the front of the disk, seen through the same file
+system as everything else, and changes to it are written to the disk when the
+command returns: files you add or edit under /boot, deleting a file or directory,
+and /boot.catalog at the root. GRUB reads /boot from the disk, so editing
+/boot/grub/grub.cfg changes the boot menu and removing the kernel or the GRUB
+modules stops it from booting (the kernel prints a warning when you do).
+
+/boot.catalog is the El Torito boot catalog that the disk's boot record (block 17)
+points at. Removing it takes the file out of the disk and wipes the catalog block
+itself, and the kernel then refuses to continue at the next boot of that disk:
+
+    panic: due to: Couldn't find /boot.catalog
+
+To repair, write the install image to the disk again. A live session never touches
+the disk, so removing /boot.catalog there only affects the running session.
+
 ## Init (/init)
 
 After the one-time setup the kernel runs /init, one command per line, in order
@@ -230,8 +260,9 @@ After the one-time setup the kernel runs /init, one command per line, in order
     shell
 
 'login' is the login prompt, 'shell' is the shell, and any other line runs like a
-typed command, with its arguments (before login they run as root). Blank lines
-and lines starting with # are ignored. Examples:
+typed command, with its arguments (before login they run as root), so shell
+commands and scripts work: echo, export, cd, chmod, /home/bob/startup.sh. /init may
+be up to 16 KiB. Blank lines and lines starting with # are ignored. Examples:
 
     login
     (nothing else: after logging in the machine just idles)

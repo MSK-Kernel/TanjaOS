@@ -531,18 +531,24 @@ static void bootsync_prune(void) {
             }
             continue;
         }
-        if (!node.is_dir && node.size > BS_DEFER_BYTES && !bootsync_force) {
-            if (bs_warn_once(path, 2)) {
-                print("[boot] "); print(path);
-                print(" is large: run `sync` to remove it from the boot image\n");
+        /* Removing an entry copies nothing, so it is never put off: the change
+         * is on the disk when the command returns, like on any other OS. */
+        {
+            uint32_t cat_lba = 0;
+            int was_catalog = (!node.is_dir && iso_v_eltorito_state(&boot_vol, &cat_lba) == 1 &&
+                               node.extent == cat_lba);
+            if (iso_v_remove_entry(&boot_vol, path) == 0) {
+                bs_say("", path, " removed from the boot image");
+                bs_critical(path);
+                if (was_catalog && !bootsync_boot) {      /* not when replaying saved state at start-up */
+                    /* the boot catalog is what the disk's boot record points at:
+                     * taking the file out destroys the catalog itself */
+                    if (iso_v_wipe_blocks(&boot_vol, cat_lba, node.size ? node.size : 2048u) == 0)
+                        print("[boot] WARNING: the boot catalog is destroyed, this disk will not boot again\n");
+                }
             }
-            continue;
+            else bs_say("could not remove ", path, " from the boot image");
         }
-        if (iso_v_remove_entry(&boot_vol, path) == 0) {
-            bs_say("", path, " removed from the boot image");
-            bs_critical(path);
-        }
-        else bs_say("could not remove ", path, " from the boot image");
     }
 }
 
@@ -726,101 +732,33 @@ static int has_word(const char* s, const char* w) {
     return 0;
 }
 
-/* Whole-word match ("reset" must not match "preset"). */
-static int has_exact_word(const char* s, const char* w) {
-    int n = 0;
-    if (!s || !w) return 0;
-    while (w[n]) n++;
-    while (*s) {
-        int i = 0;
-        while (i < n && (s[i] | 32) == (w[i] | 32)) i++;
-        if (i == n && (s[n] == 0 || s[n] == ' ' || s[n] == '\t')) return 1;
-        while (*s && *s != ' ' && *s != '\t') s++;      /* skip to the next word */
-        while (*s == ' ' || *s == '\t') s++;
-    }
-    return 0;
-}
-
-/* Is `word` on the kernel command line or in a module string? */
-static int boot_has_flag(uint32_t mb_magic, uint32_t mb_addr, const char* word) {
-    multiboot_info_t* mbi;
-    if (mb_magic != MULTIBOOT_BOOTLOADER_MAGIC || mb_addr == 0) return 0;
-    mbi = (multiboot_info_t*)(uintptr_t)mb_addr;
-    if (mbi->cmdline && has_exact_word((const char*)(uintptr_t)mbi->cmdline, word)) return 1;
-    if ((mbi->flags & MULTIBOOT_FLAG_MODS) && mbi->mods_count > 0) {
-        multiboot_module_t* mods = (multiboot_module_t*)(uintptr_t)mbi->mods_addr;
-        int i;
-        for (i = 0; i < (int)mbi->mods_count; i++) {
-            const char* m = (const char*)(uintptr_t)mods[i].string;
-            if (m && has_exact_word(m, word)) return 1;
-        }
-    }
-    return 0;
-}
-
 /* 1 when this boot was started from the very disk the Storefile lives on (an
  * installed system); 0 when it was started from a CD/DVD, a USB stick, an SD
  * card or anything else. Set in store_init() before it is needed. */
 static int store_disk_boot = 0;
 
-/* "live" / "livecd" on the kernel line or in a module string: RAM only. */
-static int boot_wants_live(uint32_t mb_magic, uint32_t mb_addr) {
-    multiboot_info_t* mbi;
-    if (mb_magic != MULTIBOOT_BOOTLOADER_MAGIC || mb_addr == 0) return 0;
-    mbi = (multiboot_info_t*)(uintptr_t)mb_addr;
-    if (mbi->cmdline && (has_word((const char*)(uintptr_t)mbi->cmdline, "live") ||
-                         has_word((const char*)(uintptr_t)mbi->cmdline, "livecd")))
-        return 1;
-    if ((mbi->flags & MULTIBOOT_FLAG_MODS) && mbi->mods_count > 0) {
-        multiboot_module_t* mods = (multiboot_module_t*)(uintptr_t)mbi->mods_addr;
-        int i;
-        for (i = 0; i < (int)mbi->mods_count; i++) {
-            const char* m = (const char*)(uintptr_t)mods[i].string;
-            if (m && has_word(m, "live")) return 1;
-        }
-    }
-    return 0;
-}
-
-/* "persist" (or "install") on the kernel line or in a module string: the
- * user asked for persistent storage even though this is not a disk boot. */
-static int boot_wants_persist(uint32_t mb_magic, uint32_t mb_addr) {
-    multiboot_info_t* mbi;
-    if (mb_magic != MULTIBOOT_BOOTLOADER_MAGIC || mb_addr == 0) return 0;
-    if (boot_wants_live(mb_magic, mb_addr)) return 0;
-    mbi = (multiboot_info_t*)(uintptr_t)mb_addr;
-    if (mbi->cmdline && (has_word((const char*)(uintptr_t)mbi->cmdline, "persist") ||
-                         has_word((const char*)(uintptr_t)mbi->cmdline, "install")))
-        return 1;
-    if ((mbi->flags & MULTIBOOT_FLAG_MODS) && mbi->mods_count > 0) {
-        multiboot_module_t* mods = (multiboot_module_t*)(uintptr_t)mbi->mods_addr;
-        int i;
-        for (i = 0; i < (int)mbi->mods_count; i++) {
-            const char* m = (const char*)(uintptr_t)mods[i].string;
-            if (m && (has_word(m, "persist") || has_word(m, "install"))) return 1;
-        }
-    }
-    return 0;
-}
-
-/* Run from RAM only?
+/* Run from RAM only?  There are no boot arguments: this is decided from what
+ * the machine was started from.
  *   - no Multiboot information: yes (do not guess);
- *   - "live" / "livecd": yes, always;
- *   - "persist": no - an explicit request for persistent storage wins, also on
- *     a LiveCD build and also when booted from a CD / USB / SD card;
  *   - LiveCD build: yes;
- *   - booted from the disk that holds the Storefile (installed system): no,
- *     persistence is automatic;
- *   - booted from anything else (CD/DVD, USB, SD card, ...): yes. */
+ *   - booted from the disk that holds the Storefile (an installed system, also
+ *     an install on a USB stick or an SD card): no, persistence is automatic;
+ *   - booted from anything else (CD/DVD, another stick, ...): yes, and no disk
+ *     is ever written. */
 static int boot_is_livecd(uint32_t mb_magic, uint32_t mb_addr) {
     if (mb_magic != MULTIBOOT_BOOTLOADER_MAGIC || mb_addr == 0)
         return 1;
-    if (boot_wants_live(mb_magic, mb_addr)) return 1;
-    if (boot_wants_persist(mb_magic, mb_addr)) return 0;
 #ifdef TANJA_LIVECD
     return 1;
 #endif
     return !store_disk_boot;
+}
+
+/* 1 when this machine was started from a disk whose boot catalog (/boot.catalog,
+ * named by the disk's El Torito boot record) has been destroyed.  Only an
+ * installed system is asked: a CD or another medium is never judged. */
+int store_boot_catalog_destroyed(void) {
+    return store_disk_boot && iso_boot_catalog_state() == 0;
 }
 
 /* Name the vfs layer gives the disk the Storefile is on ("ata0".."ata3",
@@ -902,7 +840,6 @@ void store_init(uint32_t mb_magic, uint32_t mb_addr) {
 
     ata_drive_info_t info;
     int found = 0;
-    int removable_dev = 0;
     uint64_t disk_sectors = 0;
     int ch, dr;
     for (ch = 0; ch < 2 && !found; ch++) {
@@ -917,28 +854,7 @@ void store_init(uint32_t mb_magic, uint32_t mb_addr) {
         }
     }
 
-    /* USB Live boot: the stick the image was written to appears as a
-       removable ATA device (or its model string identifies it as USB /
-       flash). By default nothing is written to it and the session runs from
-       RAM; the word "persist" on the boot line asks for persistent storage
-       on it anyway. */
     store_disk_boot = 0;
-    if (found && backend == BACKEND_ATA &&
-        (info.removable ||
-         has_word(info.model, "usb") ||
-         has_word(info.model, "flash") ||
-         has_word(info.model, "mass storage") ||
-         has_word(info.model, "udisk"))) {
-        if (!boot_wants_persist(mb_magic, mb_addr)) {
-            store_enabled = 0;
-            fs_init();
-            fs_seed_home();
-            slog("booted from USB/removable media, running from RAM (add 'persist' to keep files on it)");
-            return;
-        }
-        slog("'persist' given - using the removable device for storage");
-        removable_dev = 1;
-    }
 
     if (!found && ahci_init() == 0) {
         backend = BACKEND_AHCI;
@@ -979,7 +895,7 @@ void store_init(uint32_t mb_magic, uint32_t mb_addr) {
     }
 
     /* Booted from this disk (installed system), or from something else? */
-    store_disk_boot = removable_dev ? 0 : store_boot_from_this_disk();
+    store_disk_boot = store_boot_from_this_disk();
 
     /* LiveCD / live USB: the stick the ISO was written to is a real disk,
        but it is the boot medium, not an install target. Never persist. */
@@ -1035,25 +951,24 @@ void store_init(uint32_t mb_magic, uint32_t mb_addr) {
         store_panic_disk_too_small();
     }
 
-    /* Load the saved state - and never destroy one we cannot read
+    /* Load the saved state.
      *
-     * Only a disk with NO Storefile (blank, or never used by TanjaOS) may be
-     * started fresh and written. If a valid Storefile is there but cannot be
-     * loaded (written by another build, bigger than this machine's file
-     * memory, damaged header, unreadable sector), starting fresh and saving
-     * would silently overwrite the user's data, so instead the system runs
-     * from RAM, leaves the disk untouched and says why. The old behaviour
-     * (discard and start over) is still available on purpose: put the word
-     * "reset" on the kernel command line.
+     * Only an installed system gets here (booted from this very disk; anything
+     * else is a live session above and never touches the disk).  If the disk
+     * holds a Storefile that cannot be used - written by another TanjaOS build
+     * (the usual case after reinstalling over an older install), damaged, or
+     * too big for this machine's file memory - it is discarded and the system
+     * starts fresh, saving as usual.  There is no boot argument to ask for
+     * that.  The one exception is a disk that cannot be read at all: starting
+     * fresh would need writing, so the session runs from RAM instead.
      */
     const char* keep_reason = 0;
+    int store_read_failed = 0;
     if (store_backend_read(store_lba, 1, store_stage) != 0) {
+        store_read_failed = 1;
         keep_reason = "the disk could not be read";
     } else if (!store_header_valid_at(store_stage)) {
-        if (!store_disk_boot && !boot_has_flag(mb_magic, mb_addr, "reset") && !store_tail_blank())
-            keep_reason = "the end of this disk holds other data (not a TanjaOS Storefile) and TanjaOS was not booted from it";
-        else
-            slog("on-disk image starting from a fresh condition");
+        slog("no saved state on this disk yet, starting fresh");
     } else if (!store_header_matches_build_at(store_stage)) {
         keep_reason = "it was written by a different TanjaOS build";
     } else {
@@ -1098,27 +1013,25 @@ void store_init(uint32_t mb_magic, uint32_t mb_addr) {
     }
 
     if (keep_reason) {
-        if (boot_has_flag(mb_magic, mb_addr, "reset")) {
-            slog("'reset' given - discarding the saved state on disk");
-            store_data_ok = 1;
-        } else {
-            store_enabled = 0;       /* no autosave ... */
-            store_data_ok = 0;       /* ... and no big-file spill onto the disk */
-            fs_init();               /* (flags first: seeding home/ on a small */
-            fs_seed_home();          /*  pool would otherwise spill to disk)  */
-            {
-                char why[220];
-                const char* pre = "WARNING - the saved data on this disk cannot be loaded: ";
-                int n = 0, k;
-                for (k = 0; pre[k] && n < 120; k++) why[n++] = pre[k];
-                for (k = 0; keep_reason[k] && n < 218; k++) why[n++] = keep_reason[k];
-                why[n] = 0;
-                slog(why);
-            }
-            slog("the disk was NOT modified. Running from RAM only - nothing will be saved.");
-            slog("add the word 'reset' to the kernel line to discard it and start fresh.");
+        if (store_read_failed) {
+            store_enabled = 0;       /* nothing can be written to a disk that cannot be read */
+            store_data_ok = 0;
+            fs_init();
+            fs_seed_home();
+            slog("WARNING - the disk could not be read. Running from RAM only - nothing will be saved.");
             return;
         }
+        {
+            char why[220];
+            const char* pre = "the saved data on this disk cannot be used (";
+            int n = 0, k;
+            for (k = 0; pre[k] && n < 120; k++) why[n++] = pre[k];
+            for (k = 0; keep_reason[k] && n < 205; k++) why[n++] = keep_reason[k];
+            why[n++] = ')'; why[n] = 0;
+            slog(why);
+            slog("starting fresh and saving from now on");
+        }
+        store_data_ok = 1;
     }
 
     /* No usable disk state. Start from factory home/ contents, then
