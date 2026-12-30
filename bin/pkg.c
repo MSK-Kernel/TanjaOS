@@ -127,9 +127,19 @@ static int make_parent_dirs(const char* path) {
 static int install_repo_trees(const char* name) {
     char api[320], raw[384], path[160], dest[256], type[24], manifest[96];
     uint32_t len = 0;
-    int st;
+    int st, tries;
     mkpath(api, "https://api.github.com/repos/MSK-Kernel/pkg_", name, "/git/trees/main?recursive=1");
-    st = net_http_get(api, tree_json, TREE_CAP, &len);
+
+    /* The tree API call is often the first HTTPS connection in a pkg install.
+       On a cold stack (DNS/ARP/TLS) it can fail once and succeed on retry.
+       That matches the "headers only appear on the second pkg install" bug. */
+    st = 0;
+    for (tries = 0; tries < 3; tries++) {
+        len = 0;
+        st = net_http_get(api, tree_json, TREE_CAP, &len);
+        if (st == 200 && len > 0 && len < TREE_CAP) break;
+        if (tries < 2) timer_delay_ms(1000);   /* brief pause before retry */
+    }
     if (st != 200 || len == 0 || len >= TREE_CAP) {
         if (st != 404)
             printf("pkg: warning: could not read package directory manifest (HTTP %d)\n", st);
